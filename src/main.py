@@ -1,0 +1,36 @@
+import argparse
+
+from scripts.trainer import run
+from scripts.utils import read_yaml, dict2namespace
+
+def parse_args_config():
+    parser = argparse.ArgumentParser()
+    
+    # Experimental Setups
+    parser.add_argument("--exp_name", default="opt_kvvq_lm", type=str)
+    parser.add_argument("--wandb_logging", default=None, type=str)
+    parser.add_argument("--device", default='cuda', type=str)
+    
+    parser.add_argument("--cfg_path", default="./conf/vq_opt.yaml")
+
+    parser.add_argument("--save_path", default="../output", type=str)
+    parser.add_argument("--seed", default=1234, type=int)
+
+    args = parser.parse_args()    
+    config = dict2namespace(read_yaml(args.cfg_path))
+    return args, config
+
+
+if __name__ == "__main__":
+    args, config = parse_args_config()
+    run(args, config)
+
+"""
+python main.py \
+    --exp_name opt_kvvq_lm \
+    --device cuda \
+    --cfg_path ./conf/vq_opt.yaml \
+    --save_path ../output \
+    --seed 1234
+
+"""
