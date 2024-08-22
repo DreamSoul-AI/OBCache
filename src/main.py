@@ -1,6 +1,7 @@
 import argparse
 
-from scripts.trainer import run
+from scripts.trainer import run as run_base
+from scripts.trainer_ema import run as run_ema
 from scripts.utils import read_yaml, dict2namespace
 
 def parse_args_config():
@@ -12,9 +13,10 @@ def parse_args_config():
     parser.add_argument("--device", default='cuda', type=str)
     
     parser.add_argument("--cfg_path", default="./conf/vq_opt.yaml")
-
     parser.add_argument("--save_path", default="../output", type=str)
     parser.add_argument("--seed", default=1234, type=int)
+
+    parser.add_argument("--use_projection", action="store_true")
 
     args = parser.parse_args()    
     config = dict2namespace(read_yaml(args.cfg_path))
@@ -23,7 +25,11 @@ def parse_args_config():
 
 if __name__ == "__main__":
     args, config = parse_args_config()
-    run(args, config)
+    
+    if args.use_projection:
+        run_base(args, config)
+    else:
+        run_ema(args, config)
 
 """
 python main.py \
