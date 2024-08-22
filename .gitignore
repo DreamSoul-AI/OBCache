@@ -123,5 +123,5 @@ res/
 .idea/
 .vscode/
 .DS_Store
-scripts/
+# scripts/
 
