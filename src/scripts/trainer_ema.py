@@ -11,6 +11,7 @@ from models import convert_kvcache_opt_vq
 from data import make_data_loader
 
 from .utils import *
+from .metrics import *
 
 
 class VQLMEMATrainer:
@@ -26,28 +27,11 @@ class VQLMEMATrainer:
         self.config = config
         self.args = args
 
-    # def loss_fn(self, outputs):
-    #     """compute total objective"""
-    #     k_losses, v_losses = retrieve_vq_loss(outputs.past_key_values)
-    #     # naively, summing all vq losses across all layers
-    #     outputs.total_loss = outputs.loss + \
-    #         self.config.experiment.vq_commit * sum(k_losses['cm_loss']).mean() + \
-    #         self.config.experiment.vq_commit * sum(v_losses['cm_loss']).mean()
-        
-    #     if k_losses['cb_loss']: outputs.total_loss += sum(k_losses['cm_loss']).mean()
-    #     if v_losses['cb_loss']: outputs.total_loss += sum(v_losses['cb_loss']).mean()
-    #     return outputs
-
     def train_step(self, inputs: dict):
         device = self.args.device
 
         outputs = self.model(inputs['input_ids'].to(device), inputs['attention_mask'].to(device), 
                    labels = inputs['labels'].to(device), use_cache = True)
-        
-        # self.optimizer.zero_grad()
-        # outputs = self.loss_fn(outputs)
-        # outputs.total_loss.backward()
-        # self.optimizer.step()
 
         # update log-stats
         self._update_log_stats(outputs)
@@ -59,12 +43,6 @@ class VQLMEMATrainer:
         self.model.to(self.args.device)
 
         exp_cfg = self.config.experiment
-        # params = [
-        #     param for name, param in self.model.named_parameters() if 'k_vq' in name or 'v_vq' in name
-        # ]
-        # self.optimizer = torch.optim.Adam(params, exp_cfg.lr, exp_cfg.betas, exp_cfg.eps)
-        # print(f"Optimizer: Adam, learning rate {exp_cfg.lr}, betas {exp_cfg.betas}, eps {exp_cfg.eps}")
-        
         self.pbar = tqdm.tqdm(total=exp_cfg.total_train_steps, desc="Training VQ-LLM")
 
         self._reset_log_stats()
@@ -111,7 +89,7 @@ class VQLMEMATrainer:
                       save_name="vq_final.pth" if split=="test" else f"step_{self.pbar.n+1}_vq_checkpoint.pth")
     
     def _log_step(self, prefix="", split="train"):
-        # compute mean
+        # compute mean of losses
         for k, v in self.log_stats.items():
             if isinstance(v, list):
                 self.log_stats[k] = np.mean(v)
@@ -119,7 +97,13 @@ class VQLMEMATrainer:
                 for l, vs in v.items():
                     v[l] = np.mean(vs)
                 self.log_stats[k] = v
-        
+
+        # compute kv vq utilization stats
+        self.log_stats["key_util_total"], k_util_per_vq = self.k_counter.compute_utilization()
+        self.log_stats["key_util"] = {f'layer-{i+1}': util_stats for i, util_stats in enumerate(k_util_per_vq.values())}
+        self.log_stats["value_util_total"], v_util_per_vq = self.v_counter.compute_utilization()
+        self.log_stats["value_util"] = {f'layer-{i+1}': util_stats for i, util_stats in enumerate(v_util_per_vq.values())}
+
         if wandb.run is not None:  # logging via wandb
             wandb.log(prepare_wandb_logs(split, self.log_stats))
         else:                      # logging on terminal
@@ -132,24 +116,28 @@ class VQLMEMATrainer:
         self.log_stats['ce_loss'].append(outputs.loss.item())
         self.log_stats['perplexity'].append(math.exp(outputs.loss.item()))
 
-        k_losses, v_losses = retrieve_vq_loss(outputs.past_key_values)
-        for l, k_vq_loss in enumerate(k_losses['cm_loss']):
-            v_vq_loss = v_losses['cm_loss'][l]
+        k_outputs, v_outputs = retrieve_vq_outputs(outputs.past_key_values, keys=['cm_loss', 'codes'])
+        k_vq_codes, v_vq_codes = [], [] 
+        for l, k_vq_loss in enumerate(k_outputs['cm_loss']):
+            v_vq_loss = v_outputs['cm_loss'][l]
             self.log_stats['key_loss'][f'layer-{l+1}'].append(k_vq_loss.mean().item())
             self.log_stats['value_loss'][f'layer-{l+1}'].append(v_vq_loss.mean().item())
 
+            k_vq_code, v_vq_code = k_outputs['codes'][l], v_outputs['codes'][l]
+            k_vq_codes.append(k_vq_code)
+            v_vq_codes.append(v_vq_code)
         
-        # self.log_stats['total_loss'].append(
-        #     outputs.total_loss.item()
-        # )
+        self.k_counter.update(torch.stack(k_vq_codes, dim=1).unsqueeze(2)) # bsz X num_layers X 1 X seq_len
+        self.v_counter.update(torch.stack(v_vq_codes, dim=1).unsqueeze(2))
     
     def _reset_log_stats(self):
-        self.log_stats = {
-                          # "total_loss": [],
-                          "ce_loss": [], "perplexity": [], 
+        self.log_stats = {"ce_loss": [], "perplexity": [], 
                           "key_loss": {f'layer-{i+1}': [] for i in range(self.model.config.num_hidden_layers)}, 
-                          "value_loss": {f'layer-{i+1}': [] for i in range(self.model.config.num_hidden_layers)},}
-    
+                          "value_loss": {f'layer-{i+1}': [] for i in range(self.model.config.num_hidden_layers)}}
+        
+        self.k_counter.reset_stats(self.k_counter.num_streams)
+        self.v_counter.reset_stats(self.v_counter.num_streams)
+
     def load(self):
         # Load dataset
         data_cfg = self.config.data
@@ -191,10 +179,14 @@ class VQLMEMATrainer:
             model_cfg.use_ema, model_cfg.ema_decay, model_cfg.ema_eps
         ))
 
+        # load codebook stats counter
+        self.k_counter = VQCodebookCounter(2**model_cfg.k_bits, config.num_hidden_layer, device=self.args.device)
+        self.v_counter = VQCodebookCounter(2**model_cfg.v_bits, config.num_hidden_layer, device=self.args.device)
+
         assert (config.hidden_size == model_cfg.codeword_dim), \
             f"requires llm's hidden_size == codeword_dim, but found hidden_size = {config.hidden_size} and codeword_dim = {model_cfg.codeword_dim}"
         return model, dls
-    
+        
     @torch.no_grad()
     def eval_base_lm(self,):
         print("Evaluating Full-Precision Model")

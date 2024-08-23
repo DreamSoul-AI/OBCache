@@ -4,10 +4,31 @@ import torch.nn.functional as F
 import numpy as np
 
 
-class EntropyCounter:
-    """Counter maintaining codebook utilization rate on a held-out validation set"""
-    def __init__(self, codebook_size=16, 
-                 num_streams=6, num_groups=3,
+class VQCodebookCounter:
+    """
+    Counter maintaining codebook utilization rate on a held-out validation set
+    
+    -- Usage Example --
+
+    counter = EntropyCounter(
+                codebook_size = 16,
+                num_streams = num_hidden_layers,
+                num_groups = 1
+                )
+    
+    counter.reset_stats(num_hidden_layers)
+    
+    for data in validation_set:
+        codes = quantize(data)
+        counter.update(codes)
+    
+    total, util_per_vq = counter.compute_utilization()
+
+    """
+    def __init__(self, 
+                 codebook_size=16, 
+                 num_streams=24, # number of vector quantizers (LLM layer number)
+                 num_groups=1,   # product vq size
                  device="cuda"):
 
         self.num_groups = num_groups
@@ -18,9 +39,10 @@ class EntropyCounter:
 
     def reset_stats(self, num_streams):
         self.codebook_counts = {
-                f"stream_{S}_group_{G+1}": torch.zeros(self.codebook_size, device=self.device) \
+                f"layer_{S+1}_group_{G+1}": torch.zeros(self.codebook_size, device=self.device) \
                     for S in range(num_streams) for G in range(self.num_groups)
                 } # counts codeword stats for each codebook
+        
         self.total_counts = 0
         self.dist = None    # posterior distribution for each codebook
         self.entropy = None # entropy stats for each codebook
@@ -32,7 +54,7 @@ class EntropyCounter:
     def update(self, codes):
         """ Update codebook counts and total counts from a batch of codes
         Args:
-            codes: (B, num_streams, group_size, *)
+            codes: (B, num_streams/num_layers, group_size, *)
         """ 
         assert codes.size(1) == self.num_streams and codes.size(2) == self.num_groups, "code indices size not match"
         num_codes = codes.size(0) * codes.size(-1)
@@ -43,7 +65,7 @@ class EntropyCounter:
             for g in range(self.num_groups):
                 stream_s_group_g_code = stream_s_code[:,g]   # (B, *)
                 one_hot = F.one_hot(stream_s_group_g_code, num_classes=self.codebook_size) # (B, *, codebook_size)
-                self.codebook_counts[f"stream_{s}_group_{g+1}"] += one_hot.view(-1, self.codebook_size).sum(0) # (*, codebook_size)
+                self.codebook_counts[f"layer_{s+1}_group_{g+1}"] += one_hot.view(-1, self.codebook_size).sum(0) # (*, codebook_size)
         
     def _form_distribution(self):
         """After iterating over a held-out set, compute posterior distribution for each codebook"""
@@ -61,7 +83,11 @@ class EntropyCounter:
             self.entropy[k] = (-torch.sum(dist * torch.log2(dist+1e-10))).item()
             
     def compute_utilization(self):
-        """After forming entropy statistics for each codebook, compute utilization ratio (bitrate efficiency)"""
+        """After forming entropy statistics for each codebook, compute utilization ratio (bitrate efficiency)
+        Returns:
+            -overall_utilization (float): overall utilization rate summed across all codebooks
+            -utilization (dict): utilization rate for each codebook 
+        """
         if self.dist is None: self._form_distribution()
         if self.entropy is None: self._form_entropy()
         

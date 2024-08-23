@@ -96,7 +96,7 @@ def seed_everything(seed):
 def log_kvcache_vq_loss(kv_losses=None, past_key_values=None):
     """ log vq losses """
     if kv_losses is not None: k_losses, v_losses = kv_losses
-    else: k_losses, v_losses = retrieve_vq_loss(past_key_values)
+    else: k_losses, v_losses = retrieve_vq_outputs(past_key_values, keys=['cm_loss'])
 
     out = "VQLoss(Key/Value): \n"
     if len(k_losses) == 2: # outputs from `retrieve_vq_loss`
@@ -117,33 +117,32 @@ def log_kvcache_vq_loss(kv_losses=None, past_key_values=None):
             out += p
     return out
 
-def retrieve_vq_loss(past_key_values):
-    """ retrieve vq losses at each transformer layer
+def retrieve_vq_outputs(past_key_values, keys=["cm_loss", ]):
+    """ retrieve kvcache vq outputs at each transformer layer
     Args:
         past_key_values: Tuple(Tuple(K_full, V_full, K_vq_outputs, V_vq_outputs), ...)
+        keys: K_vq_outputs/V_vq_outputs key names to retrieve
 
     Returns:
-        k_losses/v_losses
+        k_outputs/v_outputs
         --dict--
             cm_loss (list): [loss @ layer-{i} Tensor of shape (bsz, seq_len)]
             cb_loss (list): [loss @ layer-{i} Tensor of shape (bsz, seq_len)] (only when not using ema)
+            quant_states (list): [quant_states @ layer-{i} Tensor of shape (bsz, seq_len, embed_dim)]
+            codes (list): [code indices @ layer-{i} Tensor of shape (bsz, seq_len)]
     """
     num_layers = len(past_key_values)
 
-    k_losses, v_losses = {'cm_loss': [], 'cb_loss': [] }, {'cm_loss': [], 'cb_loss': [] }
+    k_outputs, v_outputs = {r_keys:[] for r_keys in keys}, {r_keys:[] for r_keys in keys}
     for i in range(num_layers):
         K_vq_outputs = past_key_values[i][-2]       
         V_vq_outputs = past_key_values[i][-1]
-        
-        k_losses['cm_loss'].append(K_vq_outputs['cm_loss'])
-        v_losses['cm_loss'].append(V_vq_outputs['cm_loss'])
 
-        if 'cb_loss' in K_vq_outputs:
-            k_losses['cb_loss'].append(K_vq_outputs['cb_loss'])
-        if 'cb_loss' in V_vq_outputs:
-            v_losses['cb_loss'].append(V_vq_outputs['cb_loss'])
+        for r_keys in keys:
+            k_outputs[r_keys].append(K_vq_outputs[r_keys])
+            v_outputs[r_keys].append(V_vq_outputs[r_keys])
 
-    return k_losses, v_losses
+    return k_outputs, v_outputs
 
 # TODO: add this to navigate kv-vq-loss patterns (see ../../test.py)
 def vis_kvcache_vq_loss(past_key_values):

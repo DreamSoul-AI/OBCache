@@ -28,7 +28,7 @@ class VQLMTrainer:
 
     def loss_fn(self, outputs):
         """compute total objective"""
-        k_losses, v_losses = retrieve_vq_loss(outputs.past_key_values)
+        k_losses, v_losses = retrieve_vq_outputs(outputs.past_key_values)
         # naively, summing all vq losses across all layers
         outputs.total_loss = outputs.loss + \
             self.config.experiment.vq_commit * sum(k_losses['cm_loss']).mean() + \
@@ -132,13 +132,12 @@ class VQLMTrainer:
         self.log_stats['ce_loss'].append(outputs.loss.item())
         self.log_stats['perplexity'].append(math.exp(outputs.loss.item()))
 
-        k_losses, v_losses = retrieve_vq_loss(outputs.past_key_values)
+        k_losses, v_losses = retrieve_vq_outputs(outputs.past_key_values)
         for l, k_vq_loss in enumerate(k_losses['cm_loss']):
             v_vq_loss = v_losses['cm_loss'][l]
             self.log_stats['key_loss'][f'layer-{l+1}'].append(k_vq_loss.mean().item())
             self.log_stats['value_loss'][f'layer-{l+1}'].append(v_vq_loss.mean().item())
 
-        
         self.log_stats['total_loss'].append(
             outputs.total_loss.item()
         )
