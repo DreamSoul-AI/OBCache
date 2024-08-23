@@ -180,8 +180,8 @@ class VQLMEMATrainer:
         ))
 
         # load codebook stats counter
-        self.k_counter = VQCodebookCounter(2**model_cfg.k_bits, config.num_hidden_layer, device=self.args.device)
-        self.v_counter = VQCodebookCounter(2**model_cfg.v_bits, config.num_hidden_layer, device=self.args.device)
+        self.k_counter = VQCodebookCounter(2**model_cfg.k_bits, config.num_hidden_layers, device=self.args.device)
+        self.v_counter = VQCodebookCounter(2**model_cfg.v_bits, config.num_hidden_layers, device=self.args.device)
 
         assert (config.hidden_size == model_cfg.codeword_dim), \
             f"requires llm's hidden_size == codeword_dim, but found hidden_size = {config.hidden_size} and codeword_dim = {model_cfg.codeword_dim}"
