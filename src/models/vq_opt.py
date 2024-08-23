@@ -119,14 +119,9 @@ class OPTAttentionVQ(nn.Module):
             K_full = self._shape(K_full, -1, bsz)
             V_full = self._shape(V_full, -1, bsz) 
 
-        # TODO: during text generation, first step uses full kv full states; during language modeling, always use kv quantized states
-        # if past_key_value is not None: # key/value has shape (bsz X seq_len + 1 X embed_dim)
-        #     key, value = key_quant, value_quant
-        # else: # key/value has shape (bsz X input_len X embed_dim)
-        #     # pre-filling stage: use full kv cache
-        #     key, value = k_full, v_full  
-        # For now, we trained vq in language modeling, so always use quantized kv
-        if past_key_value is None:
+        # in generation, first step uses full kv full states
+        # in language modeling, always use kv quantized states
+        if past_key_value is None and (not self.k_vq.training) and (not self.v_vq.training):
             key, value = K_full, V_full
         else:
             key, value = K_vq_outputs['quant_states'], V_vq_outputs['quant_states']      
