@@ -7,7 +7,7 @@ import numpy as np
 
 from transformers import AutoConfig, AutoTokenizer, AutoModelForCausalLM
 
-from models import convert_kvcache_opt_vq
+from models import OPTForCausalLMVQ, save_kvvq
 from data import make_data_loader
 
 from .utils import *
@@ -164,33 +164,21 @@ class VQLMTrainer:
                 f"[{s} split] #batches {len(dl)}, bsz {exp['input_ids'].size(0)}, seq_len {exp['input_ids'].size(1)}"
             )
         
-        # Load model
         model_cfg = self.config.model
-        config = AutoConfig.from_pretrained(model_cfg.model_name, cache_dir=model_cfg.cache_dir)
-        # tokenizer = AutoTokenizer.from_pretrained(model_cfg.model_name, cache_dir=model_cfg.cache_dir)
-        model = AutoModelForCausalLM.from_pretrained(model_cfg.model_name, cache_dir=model_cfg.cache_dir)
-
-        config.k_bits = model_cfg.k_bits
-        config.v_bits = model_cfg.v_bits
-        
-        config.use_l2norm = model_cfg.use_l2norm
-        config.codeword_dim = model_cfg.codeword_dim
-
-        config.use_ema = model_cfg.use_ema
-        config.ema_decay = model_cfg.ema_decay
-        config.ema_eps = model_cfg.ema_eps
-
-        ckpt = copy.deepcopy(model.state_dict())
-        model = convert_kvcache_opt_vq(model, config)
-        model.load_state_dict(ckpt, strict=False)
+        vq_config = {
+            'k_bits': model_cfg.k_bits, 'v_bits': model_cfg.v_bits,
+            'use_l2norm': model_cfg.use_l2norm, 'codeword_dim': model_cfg.codeword_dim,
+            'use_ema': model_cfg.use_ema, 'ema_decay': model_cfg.ema_decay, 'ema_eps': model_cfg.ema_eps
+        }
+        model = OPTForCausalLMVQ.from_pretrained(model_cfg.model_name, vq_config, model_cfg.cache_dir)
         print("VQ-LLM Loaded:\n  k-bits: {}, v-bits: {}\n  l2Norm: {}, latent dim reduction:{}->{}\n  EMA: {}, decay={}, eps={}".format(
             model_cfg.k_bits, model_cfg.v_bits,
-            model_cfg.use_l2norm, config.hidden_size, model_cfg.codeword_dim,
+            model_cfg.use_l2norm, model.config.hidden_size, model_cfg.codeword_dim,
             model_cfg.use_ema, model_cfg.ema_decay, model_cfg.ema_eps
         ))
 
-        assert (config.hidden_size != model_cfg.codeword_dim), \
-            f"requires llm's hidden_size != codeword_dim, but found hidden_size = {config.hidden_size} and codeword_dim = {model_cfg.codeword_dim}"
+        assert (model.config.hidden_size != model_cfg.codeword_dim), \
+            f"requires llm's hidden_size != codeword_dim, but found hidden_size = {model.config.hidden_size} and codeword_dim = {model_cfg.codeword_dim}"
         return model, dls
     
     @torch.no_grad()

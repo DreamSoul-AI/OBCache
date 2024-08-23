@@ -1,6 +1,6 @@
-import copy, torch
-from transformers import AutoConfig, AutoTokenizer, AutoModelForCausalLM
-from models.vq_opt import convert_kvcache_opt_vq
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+from models import OPTForCausalLMVQ
 from scripts.utils import load_kvvq
 
 cache_dir = "../../"
@@ -26,25 +26,14 @@ def predict(model, tokenizer, prompt):
     return response
 
 if __name__ == "__main__":
-    config = AutoConfig.from_pretrained(model_name, cache_dir=cache_dir)
-    tokenizer = AutoTokenizer.from_pretrained(model_name, cache_dir=cache_dir)
-    model = AutoModelForCausalLM.from_pretrained(model_name, cache_dir=cache_dir)
-
-    config.k_bits = 4
-    config.v_bits = 4
-
-    config.use_l2norm = True 
-    config.codeword_dim = 1024
-
-    config.use_ema = True
-    config.ema_decay = 0.99
-    config.ema_eps = 1e-5
-
-    checkpoint = copy.deepcopy(model.state_dict())
-    model = convert_kvcache_opt_vq(model, config)
-    model = load_kvvq(model, checkpoint, vq_path)
-
+    vq_config = {
+            'k_bits': 4, 'v_bits': 4,
+            'use_l2norm': True, 'codeword_dim': 1024,
+            'use_ema': True, 'ema_decay': .99, 'ema_eps': 1e-5
+        }
+    model = OPTForCausalLMVQ.from_pretrained(model_name, vq_config, cache_dir=cache_dir, vq_path=vq_path)
     full_model = AutoModelForCausalLM.from_pretrained(model_name, cache_dir=cache_dir)
+    tokenizer = AutoTokenizer.from_pretrained(model_name, cache_dir=cache_dir)
     print("Loaded KV-VQ LLM")
     print("---Start Testing---")
 

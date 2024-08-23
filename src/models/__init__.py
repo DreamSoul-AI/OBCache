@@ -1,1 +1,2 @@
-from .vq_opt import OPTAttentionVQ, convert_kvcache_opt_vq
+from .vq_opt import OPTAttentionVQ, OPTForCausalLMVQ
+from .utils import load_kvvq, save_kvvq

@@ -7,12 +7,11 @@ import numpy as np
 
 from transformers import AutoConfig, AutoTokenizer, AutoModelForCausalLM
 
-from models import convert_kvcache_opt_vq
+from models import OPTForCausalLMVQ, save_kvvq
 from data import make_data_loader
 
 from .utils import *
 from .metrics import *
-
 
 class VQLMEMATrainer:
     """
@@ -156,35 +155,24 @@ class VQLMEMATrainer:
         
         # Load model
         model_cfg = self.config.model
-        config = AutoConfig.from_pretrained(model_cfg.model_name, cache_dir=model_cfg.cache_dir)
-        # tokenizer = AutoTokenizer.from_pretrained(model_cfg.model_name, cache_dir=model_cfg.cache_dir)
-        model = AutoModelForCausalLM.from_pretrained(model_cfg.model_name, cache_dir=model_cfg.cache_dir)
-
-        config.k_bits = model_cfg.k_bits
-        config.v_bits = model_cfg.v_bits
-        
-        config.use_l2norm = model_cfg.use_l2norm
-        config.codeword_dim = model_cfg.codeword_dim
-
-        config.use_ema = model_cfg.use_ema
-        config.ema_decay = model_cfg.ema_decay
-        config.ema_eps = model_cfg.ema_eps
-
-        ckpt = copy.deepcopy(model.state_dict())
-        model = convert_kvcache_opt_vq(model, config)
-        model.load_state_dict(ckpt, strict=False)
+        vq_config = {
+            'k_bits': model_cfg.k_bits, 'v_bits': model_cfg.v_bits,
+            'use_l2norm': model_cfg.use_l2norm, 'codeword_dim': model_cfg.codeword_dim,
+            'use_ema': model_cfg.use_ema, 'ema_decay': model_cfg.ema_decay, 'ema_eps': model_cfg.ema_eps
+        }
+        model = OPTForCausalLMVQ.from_pretrained(model_cfg.model_name, vq_config, model_cfg.cache_dir)
         print("VQ-LLM Loaded:\n  k-bits: {}, v-bits: {}\n  l2Norm: {}, latent dim reduction:{}->{}\n  EMA: {}, decay={}, eps={}".format(
             model_cfg.k_bits, model_cfg.v_bits,
-            model_cfg.use_l2norm, config.hidden_size, model_cfg.codeword_dim,
+            model_cfg.use_l2norm, model.config.hidden_size, model_cfg.codeword_dim,
             model_cfg.use_ema, model_cfg.ema_decay, model_cfg.ema_eps
         ))
 
         # load codebook stats counter
-        self.k_counter = VQCodebookCounter(2**model_cfg.k_bits, config.num_hidden_layers, device=self.args.device)
-        self.v_counter = VQCodebookCounter(2**model_cfg.v_bits, config.num_hidden_layers, device=self.args.device)
+        self.k_counter = VQCodebookCounter(2**model_cfg.k_bits, model.config.num_hidden_layers, device=self.args.device)
+        self.v_counter = VQCodebookCounter(2**model_cfg.v_bits, model.config.num_hidden_layers, device=self.args.device)
 
-        assert (config.hidden_size == model_cfg.codeword_dim), \
-            f"requires llm's hidden_size == codeword_dim, but found hidden_size = {config.hidden_size} and codeword_dim = {model_cfg.codeword_dim}"
+        assert (model.config.hidden_size == model_cfg.codeword_dim), \
+            f"requires llm's hidden_size == codeword_dim, but found hidden_size = {model.config.hidden_size} and codeword_dim = {model_cfg.codeword_dim}"
         return model, dls
         
     @torch.no_grad()

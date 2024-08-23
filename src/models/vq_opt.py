@@ -1,12 +1,13 @@
 from typing import Optional, Tuple, Union
 
-import torch
+import torch, copy
 import torch.nn as nn
 
 from vq import KVStatesVectorQuantize
-from .utils import update_kvcache
+from .utils import update_kvcache, load_kvvq, save_kvvq
 
-from transformers.models.opt.modeling_opt import OPTAttention#, OPTForCausalLM
+from transformers.models.opt.modeling_opt import OPTAttention, OPTForCausalLM
+from transformers import AutoConfig
 
 class OPTAttentionVQ(nn.Module):
     """Multi-headed attention from 'Attention Is All You Need' paper"""
@@ -119,12 +120,13 @@ class OPTAttentionVQ(nn.Module):
             K_full = self._shape(K_full, -1, bsz)
             V_full = self._shape(V_full, -1, bsz) 
 
-        # in generation, first step uses full kv full states
-        # in language modeling, always use kv quantized states
-        if past_key_value is None and (not self.k_vq.training) and (not self.v_vq.training):
-            key, value = K_full, V_full
-        else:
-            key, value = K_vq_outputs['quant_states'], V_vq_outputs['quant_states']      
+        # TODO: in generation, first step uses full kv full states
+        # TODO: in language modeling, always use kv quantized states
+        # if past_key_value is None:
+        #     key, value = K_full, V_full
+        # else:
+        #     key, value = K_vq_outputs['quant_states'], V_vq_outputs['quant_states']
+        key, value = K_vq_outputs['quant_states'], V_vq_outputs['quant_states']      
             
         if self.is_decoder:
             # if cross_attention save Tuple(torch.Tensor, torch.Tensor) of all cross attention key/value_states.
@@ -231,40 +233,53 @@ def convert_kvcache_opt_vq(model, config):
             )
     return model
 
+class OPTForCausalLMVQ(OPTForCausalLM):
+    """
+    vq_config = {"k_bits": 4, "v_bits": 4, use_l2norm: True, use_ema: True, ...}
+    model = OPTForCausalLMVQ.from_pretrained(
+            model_name = "facebook/opt-350m",
+            vq_config = vq_config,
+            vq_path = "path/to/vq_trained.pth"
+        )
+    """
+    def __init__(self, 
+                 config,):
+        super().__init__(config)
 
-"""
-Usage Example
+    @classmethod
+    def from_pretrained(cls, 
+                        model_name: str, 
+                        vq_config: dict,
+                        cache_dir = None, 
+                        vq_path = None):
+        config = AutoConfig.from_pretrained(model_name, cache_dir=cache_dir)
+        for key, value in vq_config.items():
+            setattr(config, key, value)
 
-``python
-from transformers import AutoConfig, AutoTokenizer, AutoModelForCausalLM
-model_name = "facebook/opt-350m"
+        model = super().from_pretrained(model_name, config=config, cache_dir=cache_dir)
+        
+        checkpoint = copy.deepcopy(model.state_dict())
+        model = convert_kvcache_opt_vq(model, config)
+        
+        if vq_path is not None:
+            model = load_kvvq(model, checkpoint, vq_path)
+            print(f"loaded VQ4KV parameters from {vq_path}")
+        else:
+            model.load_state_dict(checkpoint, strict=False)
+        
+        return model
 
-config = AutoConfig.from_pretrained(model_name, cache_dir=cache_dir)
-tokenizer = AutoTokenizer.from_pretrained(model_name, cache_dir=cache_dir)
-model = AutoModelForCausalLM.from_pretrained(model_name, cache_dir=cache_dir)
+    # def forward(self, input_ids, is_generation=False, **kwargs):
+    #     # Modify the decoder layers to pass the is_generation argument directly to the attention layers
+    #     for layer in self.model.decoder.layers:
+    #         # Modify the forward call to include is_generation when calling the attention layer
+    #         layer.self_attn.forward = lambda *args, **forward_kwargs: layer.self_attn.forward(
+    #             *args, is_generation=is_generation, **forward_kwargs
+    #         )
 
-config.k_bits = 4
-config.v_bits = 4
-config.ema_decay = 0.99
-config.ema_eps = 1e-5
+    #     # Proceed with the standard forward pass
+    #     return super().forward(input_ids, **kwargs)
 
-import copy
-checkpoint = copy.deepcopy(model.state_dict())
-
-from models.vq_opt import convert_kvcache_opt_vq
-model = convert_kvcache_opt_vq(model, config)
-model.load_state_dict(checkpoint, strict=False)
-
-# generation
-model_inputs = tokenizer([prompt], return_tensors="pt").to(device)
-model.to(device)
-
-generated_ids = model.generate(**model_inputs, max_new_tokens=100, do_sample=True)
-response = tokenizer.batch_decode(generated_ids, skip_special_tokens=True, clean_up_tokenization_spaces=False)[0]
-print(response)
-"""
-
-## TODO: how to train these codebooks (online)? EMA is not enough! But it may be useful for offline training. 
 
 
 

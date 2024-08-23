@@ -24,28 +24,6 @@ def prepare_vqllm_for_training(model):
                 if not (is_ema and name == 'vq.embedding'):
                     param.requires_grad = True
 
-def save_kvvq(model, save_path, save_name):
-    kv_vq_state_dict = {}
-    for name, param in model.named_parameters():
-        if 'k_vq' in name or 'v_vq' in name:
-            kv_vq_state_dict[name] = param
-    # store VectorQuantizeEMA parameters
-    for name, buffers in model.named_buffers():
-        kv_vq_state_dict[name] = buffers
-    
-    if not os.path.exists(save_path): os.makedirs(save_path)
-    vq_save_path = f"{save_path}/{save_name}"
-    torch.save(kv_vq_state_dict, vq_save_path)
-    print(f"k_vq and v_vq modules have been saved to {vq_save_path}")
-
-def load_kvvq(model, model_state_dict, kvvq_save_path):
-
-    kvvq_state_dict = torch.load(kvvq_save_path, map_location='cpu')
-    model.load_state_dict(
-        {**model_state_dict, **kvvq_state_dict}, 
-    )
-    return model
-
 def prepare_wandb_logs(split: str, log_stats: dict):
     """add split information, e.g., train.ce_loss"""
     modify_key = lambda k: f"{split}.{k}" 
