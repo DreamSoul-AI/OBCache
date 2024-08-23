@@ -1,11 +1,12 @@
 import copy, torch
 from transformers import AutoConfig, AutoTokenizer, AutoModelForCausalLM
 from models.vq_opt import convert_kvcache_opt_vq
+from scripts.utils import load_kvvq
 
-cache_dir = "../"
+cache_dir = "../../"
 model_name = "facebook/opt-350m"
 
-vq_path = "../opt_kvvq_latent_reduce/step_10000_vq_checkpoint.pth"
+vq_path = "../opt_kvvq_ema/step_10000_vq_checkpoint.pth"
 
 prompt1 = ("Adult H. gammarus live on the continental shelf at depths of 0 – 150 metres ( 0 – 492 ft ), " 
            "although not normally deeper than 50 m ( 160 ft ) . They prefer hard substrates , ")
@@ -19,7 +20,6 @@ prompt2 = ("Following the outbreak of World War II , No. 1 Squadron was engaged 
         #    "Two weeks later he married Katherine Bridge at St Paul 's Anglican Church in Frankston ; the couple would have a son and a daughter .")
 
 def predict(model, tokenizer, prompt):
-
     model_inputs = tokenizer([prompt], return_tensors="pt")
     generated_ids = model.generate(**model_inputs, max_new_tokens=30, do_sample=True)
     response = tokenizer.batch_decode(generated_ids)[0]
@@ -33,20 +33,16 @@ if __name__ == "__main__":
     config.k_bits = 4
     config.v_bits = 4
 
-    config.use_l2norm = False 
-    config.codeword_dim = 8
+    config.use_l2norm = True 
+    config.codeword_dim = 1024
 
-    config.use_ema = False
+    config.use_ema = True
     config.ema_decay = 0.99
     config.ema_eps = 1e-5
 
     checkpoint = copy.deepcopy(model.state_dict())
-    vq_ckpt = torch.load(vq_path, map_location='cpu')
-    # print("vq: ", vq_ckpt.keys())
-    checkpoint.update(vq_ckpt)
-    
     model = convert_kvcache_opt_vq(model, config)
-    model.load_state_dict(checkpoint)
+    model = load_kvvq(model, checkpoint, vq_path)
 
     full_model = AutoModelForCausalLM.from_pretrained(model_name, cache_dir=cache_dir)
     print("Loaded KV-VQ LLM")

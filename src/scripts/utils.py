@@ -1,7 +1,6 @@
 import torch, argparse, yaml, random, os
 import numpy as np
 
-from models import OPTAttentionVQ
 from vq import VectorQuantizeEMA
 
 def prepare_vqllm_for_training(model):
@@ -27,17 +26,12 @@ def prepare_vqllm_for_training(model):
 
 def save_kvvq(model, save_path, save_name):
     kv_vq_state_dict = {}
-    # Iterate through the model to find k_vq and v_vq modules
-    for name, module in model.named_modules():
-        if isinstance(module, OPTAttentionVQ):
-            for param_name, param in module.named_parameters(recurse=False):
-                if 'k_vq' in param_name or 'v_vq' in param_name:
-                    kv_vq_state_dict[f"{name}.{param_name}"] = param.data
-
-            # for ema vqs
-            for buffer_name, buffer in module.named_buffers(recurse=False):
-                if 'k_vq' in buffer_name or 'v_vq' in buffer_name:
-                    kv_vq_state_dict[f"{name}.{buffer_name}"] = buffer
+    for name, param in model.named_parameters():
+        if 'k_vq' in name or 'v_vq' in name:
+            kv_vq_state_dict[name] = param
+    # store VectorQuantizeEMA parameters
+    for name, buffers in model.named_buffers():
+        kv_vq_state_dict[name] = buffers
     
     if not os.path.exists(save_path): os.makedirs(save_path)
     vq_save_path = f"{save_path}/{save_name}"
