@@ -4,20 +4,20 @@ data:
   tokenizer_ckpt: facebook/opt-350m
   splits:
     train:
-      batch_size: 4
+      batch_size: 8
       shuffle: True
       seq_len: 128
-      num_samples: 10000
+      num_samples: 18960
     validation:
       batch_size: 1
       shuffle: False
       seq_len: 128
-      num_samples: 20
+      num_samples: 1000
     test:
       batch_size: 1
       shuffle: False
       seq_len: 128
-      num_samples: 20
+      num_samples: 1000
 
 model:
   model_name: facebook/opt-350m
@@ -25,17 +25,16 @@ model:
   k_bits: 4
   v_bits: 4
   use_l2norm: True
-  codeword_dim: 1024
+  codeword_dim: 8
   use_ema: True
   ema_decay: 0.99
   ema_eps: 0.00001
 
 experiment:
-  total_train_steps: 5000 
+  total_train_steps: 10000 
   eval_every: 1000
   log_every: 5
   vq_commit: .25
   lr: 0.0003
   betas: [.9, .999]
   eps: 0.00000001
-
