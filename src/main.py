@@ -39,11 +39,28 @@ python main.py \
     --save_path ../output \
     --seed 1234
 
+    
 python main.py \
-    --exp_name opt_kvvq_ema \
+    --exp_name opt_kvvq_ema_base \
     --wandb_logging VQ-LLM \
     --device cuda \
     --cfg_path ./conf/vq_opt_ema_base.yaml \
+    --save_path ../output \
+    --seed 1234
+
+python main.py \
+    --exp_name opt_kvvq_ema_kmeans \
+    --wandb_logging VQ-LLM \
+    --device cuda \
+    --cfg_path ./conf/vq_init/vq_opt_ema_kmeans.yaml \
+    --save_path ../output \
+    --seed 1234
+
+python main.py \
+    --exp_name opt_kvvq_ema_filling \
+    --wandb_logging VQ-LLM \
+    --device cuda \
+    --cfg_path ./conf/vq_init/vq_opt_ema_filling.yaml \
     --save_path ../output \
     --seed 1234
 """
