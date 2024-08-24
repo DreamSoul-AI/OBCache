@@ -72,14 +72,12 @@ class VQLMEMATrainer:
         dl = self.dls[split]
 
         self._reset_log_stats()
-        for i, inputs in tqdm.tqdm(enumerate(dl), 
-                                   total=len(dl), 
-                                   desc=f"Evaluation [{split}] Epoch..."):
+        print(f"Running {split} epoch ...")
+        for i, inputs in enumerate(dl):
 
             outputs = self.model(inputs['input_ids'].to(device), inputs['attention_mask'].to(device), 
                     labels = inputs['labels'].to(device), use_cache = True)
-            # outputs = self.loss_fn(outputs)
-
+            
             self._update_log_stats(outputs)
 
         self._log_step(prefix=f"[Evaluation ({split})]", split=split)
