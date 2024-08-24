@@ -16,7 +16,7 @@ def vq_init_forward_hook(self, input, output):
     elif self.init_method == 'random_fill':
         kmeans_init = False
 
-    codebook_weight = sample_centroids(z_e, self.vq.codebook_size, kmeans_init)
+    codebook_weight = sample_centroids(z_e, self.vq.num_codewords, kmeans_init)
 
     if isinstance(self.vq.embedding, nn.Embedding):
         self.vq.embedding.weight.data = codebook_weight
