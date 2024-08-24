@@ -158,13 +158,14 @@ class VQLMEMATrainer:
         vq_config = {
             'k_bits': model_cfg.k_bits, 'v_bits': model_cfg.v_bits,
             'use_l2norm': model_cfg.use_l2norm, 'codeword_dim': model_cfg.codeword_dim,
-            'use_ema': model_cfg.use_ema, 'ema_decay': model_cfg.ema_decay, 'ema_eps': model_cfg.ema_eps
+            'use_ema': model_cfg.use_ema, 'ema_decay': model_cfg.ema_decay, 'ema_eps': model_cfg.ema_eps,
+            'init_method': model_cfg.init_method
         }
         model = OPTForCausalLMVQ.from_pretrained(model_cfg.model_name, vq_config, model_cfg.cache_dir)
-        print("VQ-LLM Loaded:\n  k-bits: {}, v-bits: {}\n  l2Norm: {}, latent dim reduction:{}->{}\n  EMA: {}, decay={}, eps={}".format(
+        print("VQ-LLM Loaded:\n  k-bits: {}, v-bits: {}\n  l2Norm: {}, latent dim reduction:{}->{}\n  EMA: {}, decay={}, eps={}\n  init: {}".format(
             model_cfg.k_bits, model_cfg.v_bits,
             model_cfg.use_l2norm, model.config.hidden_size, model_cfg.codeword_dim,
-            model_cfg.use_ema, model_cfg.ema_decay, model_cfg.ema_eps
+            model_cfg.use_ema, model_cfg.ema_decay, model_cfg.ema_eps, model_cfg.init_method
         ))
 
         # load codebook stats counter

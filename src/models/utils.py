@@ -14,7 +14,7 @@ def update_kvcache(past_vq_outputs: dict, vq_outputs: dict):
         elif k in ['quant_states']: # (bsz, num_heads, seq_len, head_dim)
             seq_dim = 2
 
-        elif k in ['z_q']: # (bsz, seq_len, codeword_dim)
+        elif k in ['z_q', 'z_e']: # (bsz, seq_len, codeword_dim)
             continue
         
         past_vq_outputs[k] = update(past_vq_outputs[k], v, seq_dim)

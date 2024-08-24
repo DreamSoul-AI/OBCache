@@ -2,7 +2,10 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from typing import Literal
+
 from .base import _BaseVectorQuantize
+from .utils.init import vq_init_forward_hook
 
 class KVStatesVectorQuantize(nn.Module):
     def __init__(self, 
@@ -13,6 +16,7 @@ class KVStatesVectorQuantize(nn.Module):
                  ema: bool, 
                  decay: float = 0.99,
                  eps: float = 1e-5,
+                 init_method: Literal['kaiming', 'kmeans', 'random_fill'] = 'kaiming',
                  ) -> None:
         super().__init__()
 
@@ -27,6 +31,11 @@ class KVStatesVectorQuantize(nn.Module):
         else:
             self.vq = VectorQuantize(num_codewords, embedding_dim, l2norm)
 
+        if init_method != 'kaiming':
+            self.register_buffer('vq_initialized', torch.zeros(1))
+            self.register_forward_hook(vq_init_forward_hook)
+            self.init_method = init_method
+
     def forward(self, kv_states):
         """ Compress Attention KV Cache with Vector Quantization
         Args:
@@ -36,6 +45,7 @@ class KVStatesVectorQuantize(nn.Module):
         Returns:
             --dict--
                 codes: quantized codebook indices
+                z_e: input (projected) key/value states (equiv to `kv_states` when `input_dim` == `embedding_dim`)
                 z_q: quantized latents
                 quant_states: quantized key/value states (equiv to `z_q` when `input_dim` == `embedding_dim`)
                 cm_loss: commitment loss 
@@ -47,6 +57,7 @@ class KVStatesVectorQuantize(nn.Module):
         quant_states = self.up_proj(outputs['z_q']) if hasattr(self, 'up_proj') else outputs['z_q']
         
         outputs['quant_states'] = quant_states
+        outputs['z_e'] = z_e
         return outputs
 
     @torch.no_grad()
@@ -141,7 +152,7 @@ class VectorQuantizeEMA(_BaseVectorQuantize):
 
         self.decay, self.eps = decay, eps
 
-        embedding = torch.randn(self.num_codewords, self.embedding_dim,)
+        embedding = nn.init.kaiming_normal_(torch.randn(self.num_codewords, self.embedding_dim,))
         self.register_buffer('embedding', embedding)
         self.register_buffer('cluster_size', torch.zeros(self.num_codewords)) # (num_codewords, )
         self.register_buffer('embedding_mean', embedding.clone()) # (num_codewords, embedding_dim)

@@ -43,9 +43,9 @@ class OPTAttentionVQ(nn.Module):
 
         # vector quantizers
         self.k_vq = KVStatesVectorQuantize(2**config.k_bits, config.codeword_dim, self.embed_dim, 
-                                           config.use_l2norm, config.use_ema, config.ema_decay, config.ema_eps)
+                                           config.use_l2norm, config.use_ema, config.ema_decay, config.ema_eps, config.init_method)
         self.v_vq = KVStatesVectorQuantize(2**config.v_bits, config.codeword_dim, self.embed_dim, 
-                                           config.use_l2norm, config.use_ema, config.ema_decay, config.ema_eps)
+                                           config.use_l2norm, config.use_ema, config.ema_decay, config.ema_eps, config.init_method)
 
     def _shape(self, tensor: torch.Tensor, seq_len: int, bsz: int):
         return tensor.view(bsz, seq_len, self.num_heads, self.head_dim).transpose(1, 2).contiguous()
