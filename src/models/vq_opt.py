@@ -122,11 +122,10 @@ class OPTAttentionVQ(nn.Module):
 
         # TODO: in generation, first step uses full kv full states
         # TODO: in language modeling, always use kv quantized states
-        # if past_key_value is None:
-        #     key, value = K_full, V_full
-        # else:
-        #     key, value = K_vq_outputs['quant_states'], V_vq_outputs['quant_states']
-        key, value = K_vq_outputs['quant_states'], V_vq_outputs['quant_states']      
+        if self.k_vq.training and self.v_vq.training:
+            key, value = K_full, V_full
+        else:
+            key, value = K_vq_outputs['quant_states'], V_vq_outputs['quant_states']      
             
         if self.is_decoder:
             # if cross_attention save Tuple(torch.Tensor, torch.Tensor) of all cross attention key/value_states.
