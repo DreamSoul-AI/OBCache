@@ -43,6 +43,8 @@ class VQLMEMATrainer:
 
         exp_cfg = self.config.experiment
         self.pbar = tqdm.tqdm(total=exp_cfg.total_train_steps, desc="Training VQ-LLM")
+        self.model.set_warmup(True)
+        print("Starting Warmup phase ...")
 
         self._reset_log_stats()
         while True:
@@ -58,6 +60,10 @@ class VQLMEMATrainer:
                     self.model.eval()
                     self.eval_epoch(split="validation", save_model=True)
                     prepare_vqllm_for_training(self.model)
+
+                if (self.pbar.n+1) == exp_cfg.eval_every:
+                    self.model.set_warmup(False)
+                    print("Warmup phase completed, starting VQ training ...")
 
                 self.pbar.update(1)
                 if self.pbar.n == exp_cfg.total_train_steps: 

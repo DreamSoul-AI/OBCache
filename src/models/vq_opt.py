@@ -48,6 +48,8 @@ class OPTAttentionVQ(nn.Module):
         self.v_vq = KVStatesVectorQuantize(2**config.v_bits, config.codeword_dim, self.embed_dim, 
                                            config.use_l2norm, config.use_ema, config.ema_decay, config.ema_eps, config.init_method,
                                            config.random_proj_dim)
+        
+        self.warmup = False
 
     def _shape(self, tensor: torch.Tensor, seq_len: int, bsz: int):
         return tensor.view(bsz, seq_len, self.num_heads, self.head_dim).transpose(1, 2).contiguous()
@@ -124,7 +126,7 @@ class OPTAttentionVQ(nn.Module):
 
         # TODO: in generation, first step uses full kv full states
         # TODO: in language modeling, always use kv quantized states
-        if self.k_vq.training and self.v_vq.training:
+        if self.warmup:
             key, value = K_full, V_full
         else:
             key, value = K_vq_outputs['quant_states'], V_vq_outputs['quant_states']      
@@ -269,6 +271,11 @@ class OPTForCausalLMVQ(OPTForCausalLM):
             model.load_state_dict(checkpoint, strict=False)
         
         return model
+    
+    def set_warmup(self, warmup: bool):
+        self.warmup = warmup
+        for layer in self.model.decoder.layers:
+            layer.self_attn.warmup = warmup
 
     # def forward(self, input_ids, is_generation=False, **kwargs):
     #     # Modify the decoder layers to pass the is_generation argument directly to the attention layers
