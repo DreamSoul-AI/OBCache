@@ -1,6 +1,6 @@
 import tqdm, argparse, wandb
 
-from models import ProgressiveScheduler,
+from models import ProgressiveScheduler
 from .trainer_ema import VQLMEMATrainer
 from .utils import *
 
@@ -13,8 +13,8 @@ class VQLMEMAProgressiveTrainer(VQLMEMATrainer):
     def train(self, ):
         
         self.model, self.dls = self.load()
-        self.eval_base_lm()
         self.model.to(self.args.device)
+        # self.eval_base_lm()
 
         exp_cfg = self.config.experiment
         self.pbar = tqdm.tqdm(total=exp_cfg.total_train_steps, desc="Training VQ-LLM")

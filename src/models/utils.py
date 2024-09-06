@@ -73,7 +73,6 @@ class ProgressiveScheduler:
         
         print(f"ProgressiveScheduler: activated {self.prog_step} VQ attention layers")
         
-    @property
     def lm_layer(self, idx):
-        return self.lm.decoder.layers[idx]
+        return self.lm.get_decoder().layers[idx]
         
