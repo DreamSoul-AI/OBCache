@@ -17,6 +17,7 @@ class KVStatesVectorQuantize(nn.Module):
                  decay: float = 0.99,
                  eps: float = 1e-5,
                  init_method: Literal['kaiming', 'kmeans', 'random_fill'] = 'kaiming',
+                 random_proj_dim: int = 0, # random projection matrix
                  ) -> None:
         super().__init__()
 
@@ -27,9 +28,9 @@ class KVStatesVectorQuantize(nn.Module):
 
         # exponential moving average
         if ema: 
-            self.vq = VectorQuantizeEMA(num_codewords, embedding_dim, decay, eps, l2norm)
+            self.vq = VectorQuantizeEMA(num_codewords, embedding_dim, decay, eps, l2norm, random_proj_dim)
         else:
-            self.vq = VectorQuantize(num_codewords, embedding_dim, l2norm)
+            self.vq = VectorQuantize(num_codewords, embedding_dim, l2norm, random_proj_dim)
 
         if init_method != 'kaiming':
             self.register_buffer('vq_initialized', torch.zeros(1))
@@ -79,10 +80,11 @@ class VectorQuantize(_BaseVectorQuantize):
                  num_codewords: int, 
                  embedding_dim: int,
                  l2norm: bool = False,
+                 random_proj_dim: int = 0,
                  process_fns: tuple = (None, None)
                  ):
         
-        super().__init__(num_codewords, embedding_dim, l2norm, process_fns)
+        super().__init__(num_codewords, embedding_dim, l2norm, random_proj_dim, process_fns)
 
         self.embedding = nn.Embedding(num_codewords, embedding_dim)
         init_embedding(self.embedding)
@@ -145,10 +147,11 @@ class VectorQuantizeEMA(_BaseVectorQuantize):
                  decay: float = 0.99,
                  eps: float = 1e-5,
                  l2norm: bool = False,
+                 random_proj_dim: int = 0,
                  process_fns: tuple = (None, None)
                  ):
         
-        super().__init__(num_codewords, embedding_dim, l2norm, process_fns)
+        super().__init__(num_codewords, embedding_dim, l2norm, random_proj_dim, process_fns)
 
         self.decay, self.eps = decay, eps
 

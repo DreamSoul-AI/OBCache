@@ -10,12 +10,18 @@ class _BaseVectorQuantize(nn.Module):
                  num_codewords: int,
                  embedding_dim: int,
                  l2norm: bool,
+                 random_proj_dim: int = 0,
                  process_fns: tuple = (None, None),
                  ) -> None:
         super().__init__()
         
         self.num_codewords = num_codewords
         self.embedding_dim = embedding_dim
+
+        if random_proj_dim != 0:
+            rand_proj = torch.empty(embedding_dim, random_proj_dim)
+            nn.init.xavier_normal_(rand_proj)
+            self.register_buffer('rand_proj', rand_proj)
         
         self.l2norm = l2norm
 
@@ -51,6 +57,10 @@ class _BaseVectorQuantize(nn.Module):
         Returns:
             codes (Tensor): discrete embedding indices for nearest codewords with shape (bsz, *)
         """
+
+        if hasattr(self, 'rand_proj'):
+            z_e = z_e @ self.rand_proj
+            codebook = codebook @ self.rand_proj
 
         if self.l2norm:
             z_e = F.normalize(z_e, dim=-1)
