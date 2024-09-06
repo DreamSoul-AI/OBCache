@@ -17,7 +17,7 @@ class KVStatesVectorQuantize(nn.Module):
                  decay: float = 0.99,
                  eps: float = 1e-5,
                  init_method: Literal['kaiming', 'kmeans', 'random_fill'] = 'kaiming',
-                 random_proj_dim: int = 0, # random projection matrix
+                 random_proj_dim: int = 0, # random projection
                  ) -> None:
         super().__init__()
 

@@ -30,6 +30,7 @@ model:
   ema_decay: 0.99
   ema_eps: 0.00001
   init_method: kaiming
+  random_proj_dim: 16
 
 experiment:
   total_train_steps: 10000 
