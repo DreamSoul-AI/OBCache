@@ -42,3 +42,38 @@ def load_kvvq(model, model_state_dict, kvvq_save_path):
         {**model_state_dict, **kvvq_state_dict}, 
     )
     return model
+
+
+class ProgressiveScheduler:
+    def __init__(self, lm, start_layer: int = 0, ):
+        self.num_layers = lm.config.num_hidden_layers # 24
+        self.lm = lm # llm in eval mode
+        self.prog_step = start_layer
+
+    def init(self, ):
+        self.step()
+
+    def step(self, ):
+        """progress one step of layer: unfreeze VQ at current layer"""
+        
+        if self.prog_step == self.num_layers: 
+            print("ProgressiveScheduler: all layers are activated")
+            return
+        
+        self.prog_step += 1
+        for i in range(self.prog_step):
+            self.lm_layer(i).self_attn.quant = True
+            self.lm_layer(i).self_attn.k_vq.train()
+            self.lm_layer(i).self_attn.v_vq.train()
+        
+        for i in range(self.prog_step, self.num_layers):
+            self.lm_layer(i).self_attn.quant = False
+            self.lm_layer(i).self_attn.k_vq.eval()
+            self.lm_layer(i).self_attn.v_vq.eval()
+        
+        print(f"ProgressiveScheduler: activated {self.prog_step} VQ attention layers")
+        
+    @property
+    def lm_layer(self, idx):
+        return self.lm.decoder.layers[idx]
+        

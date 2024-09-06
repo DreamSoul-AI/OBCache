@@ -49,7 +49,7 @@ class OPTAttentionVQ(nn.Module):
                                            config.use_l2norm, config.use_ema, config.ema_decay, config.ema_eps, config.init_method,
                                            config.random_proj_dim)
         
-        self.warmup = False
+        self.quant = True
 
     def _shape(self, tensor: torch.Tensor, seq_len: int, bsz: int):
         return tensor.view(bsz, seq_len, self.num_heads, self.head_dim).transpose(1, 2).contiguous()
@@ -126,7 +126,7 @@ class OPTAttentionVQ(nn.Module):
 
         # TODO: in generation, first step uses full kv full states
         # TODO: in language modeling, always use kv quantized states
-        if self.warmup:
+        if (not self.quant) and self.k_vq.training and self.k_vq.training:
             key, value = K_full, V_full
         else:
             key, value = K_vq_outputs['quant_states'], V_vq_outputs['quant_states']      

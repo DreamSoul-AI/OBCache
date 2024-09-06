@@ -2,6 +2,7 @@ import argparse
 
 from scripts.trainer import run as run_base
 from scripts.trainer_ema import run as run_ema
+from scripts.progressive_trainer import run as run_ema_progressive
 from scripts.utils import read_yaml, dict2namespace
 
 def parse_args_config():
@@ -26,10 +27,11 @@ def parse_args_config():
 if __name__ == "__main__":
     args, config = parse_args_config()
     
-    if args.use_projection:
-        run_base(args, config)
-    else:
-        run_ema(args, config)
+    # if args.use_projection:
+    #     run_base(args, config)
+    # else:
+    #     run_ema(args, config)
+    run_ema_progressive(args, config)
 
 """
 python main.py \
