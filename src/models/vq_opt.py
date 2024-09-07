@@ -126,7 +126,7 @@ class OPTAttentionVQ(nn.Module):
 
         # TODO: in generation, first step uses full kv full states
         # TODO: in language modeling, always use kv quantized states
-        if (not self.quant) and self.k_vq.training and self.k_vq.training:
+        if not self.quant:
             key, value = K_full, V_full
         else:
             key, value = K_vq_outputs['quant_states'], V_vq_outputs['quant_states']      
