@@ -26,9 +26,11 @@ model:
   v_bits: 4
   use_l2norm: True
   codeword_dim: 8
-  use_ema: True
+  use_ema: False
   ema_decay: 0.99
   ema_eps: 0.00001
+  init_method: kaiming
+  random_proj_dim: 0
 
 experiment:
   total_train_steps: 10000 

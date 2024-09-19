@@ -1,17 +1,18 @@
 """Customized Trainer [Single GPU]"""
 """Train VQ during language-modeling / LM Generation [with a calibration dataset]"""
 """Supports Facebook/OPT https://huggingface.co/docs/transformers/en/model_doc/opt"""
-import argparse, copy, tqdm, math, os, torch
+import argparse, copy, math, os, torch
 import wandb
 import numpy as np
 
 from transformers import AutoConfig, AutoTokenizer, AutoModelForCausalLM
+from tqdm import tqdm
 
 from models import OPTForCausalLMVQ, save_kvvq
 from data import make_data_loader
 
 from .utils import *
-
+from .metrics import *
 
 class VQLMTrainer:
     """
@@ -28,14 +29,19 @@ class VQLMTrainer:
 
     def loss_fn(self, outputs):
         """compute total objective"""
-        k_losses, v_losses = retrieve_vq_outputs(outputs.past_key_values)
+        k_outputs, v_outputs = retrieve_vq_outputs(outputs.past_key_values, keys=['cm_loss'])
         # naively, summing all vq losses across all layers
         outputs.total_loss = outputs.loss + \
-            self.config.experiment.vq_commit * sum(k_losses['cm_loss']).mean() + \
-            self.config.experiment.vq_commit * sum(v_losses['cm_loss']).mean()
+            self.config.experiment.vq_commit * ( sum(k_outputs['cm_loss']).mean() + \
+            sum(v_outputs['cm_loss']).mean() )
         
-        if k_losses['cb_loss']: outputs.total_loss += sum(k_losses['cm_loss']).mean()
-        if v_losses['cb_loss']: outputs.total_loss += sum(v_losses['cb_loss']).mean()
+        if not self.config.model.use_ema:
+            k_outputs, v_outputs = retrieve_vq_outputs(outputs.past_key_values, keys=['cb_loss'])
+            # naively, summing all vq losses across all layers
+            outputs.total_loss = outputs.loss + \
+                sum(k_outputs['cb_loss']).mean() + \
+                sum(v_outputs['cb_loss']).mean()
+        
         return outputs
 
     def train_step(self, inputs: dict):
@@ -55,7 +61,7 @@ class VQLMTrainer:
     def train(self, ):
         
         self.model, self.dls = self.load()
-        self.eval_base_lm()
+        # self.eval_base_lm()
         self.model.to(self.args.device)
 
         exp_cfg = self.config.experiment
@@ -65,7 +71,7 @@ class VQLMTrainer:
         self.optimizer = torch.optim.Adam(params, exp_cfg.lr, exp_cfg.betas, exp_cfg.eps)
         print(f"Optimizer: Adam, learning rate {exp_cfg.lr}, betas {exp_cfg.betas}, eps {exp_cfg.eps}")
         
-        self.pbar = tqdm.tqdm(total=exp_cfg.total_train_steps, desc="Training VQ-LLM")
+        self.pbar = tqdm(total=exp_cfg.total_train_steps, desc="Training VQ-LLM")
 
         self._reset_log_stats()
         while True:
@@ -94,8 +100,11 @@ class VQLMTrainer:
         device = self.args.device
         dl = self.dls[split]
 
+        assert self.model.get_decoder().layers[0].self_attn.k_vq.training == False, 'k_vq must be in eval mode'
+        assert self.model.get_decoder().layers[0].self_attn.k_vq.training == False, 'v_vq must be in eval mode'
+
         self._reset_log_stats()
-        for i, inputs in tqdm.tqdm(enumerate(dl), 
+        for i, inputs in tqdm(enumerate(dl), 
                                    total=len(dl), 
                                    desc=f"Evaluation [{split}] Epoch..."):
 
@@ -120,6 +129,12 @@ class VQLMTrainer:
                     v[l] = np.mean(vs)
                 self.log_stats[k] = v
         
+        # compute kv vq utilization stats
+        self.log_stats["key_util_total"], k_util_per_vq = self.k_counter.compute_utilization()
+        self.log_stats["key_util"] = {f'layer-{i+1}': util_stats for i, util_stats in enumerate(k_util_per_vq.values())}
+        self.log_stats["value_util_total"], v_util_per_vq = self.v_counter.compute_utilization()
+        self.log_stats["value_util"] = {f'layer-{i+1}': util_stats for i, util_stats in enumerate(v_util_per_vq.values())}
+
         if wandb.run is not None:  # logging via wandb
             wandb.log(prepare_wandb_logs(split, self.log_stats))
         else:                      # logging on terminal
@@ -132,11 +147,19 @@ class VQLMTrainer:
         self.log_stats['ce_loss'].append(outputs.loss.item())
         self.log_stats['perplexity'].append(math.exp(outputs.loss.item()))
 
-        k_losses, v_losses = retrieve_vq_outputs(outputs.past_key_values)
-        for l, k_vq_loss in enumerate(k_losses['cm_loss']):
-            v_vq_loss = v_losses['cm_loss'][l]
+        k_outputs, v_outputs = retrieve_vq_outputs(outputs.past_key_values, keys=['cm_loss', 'codes'])
+        k_vq_codes, v_vq_codes = [], [] 
+        for l, k_vq_loss in enumerate(k_outputs['cm_loss']):
+            v_vq_loss = v_outputs['cm_loss'][l]
             self.log_stats['key_loss'][f'layer-{l+1}'].append(k_vq_loss.mean().item())
             self.log_stats['value_loss'][f'layer-{l+1}'].append(v_vq_loss.mean().item())
+
+            k_vq_code, v_vq_code = k_outputs['codes'][l], v_outputs['codes'][l]
+            k_vq_codes.append(k_vq_code)
+            v_vq_codes.append(v_vq_code)
+        
+        self.k_counter.update(torch.stack(k_vq_codes, dim=1).unsqueeze(2)) # bsz X num_layers X 1 X seq_len
+        self.v_counter.update(torch.stack(v_vq_codes, dim=1).unsqueeze(2))
 
         self.log_stats['total_loss'].append(
             outputs.total_loss.item()
@@ -147,7 +170,9 @@ class VQLMTrainer:
                           "ce_loss": [], "perplexity": [], 
                           "key_loss": {f'layer-{i+1}': [] for i in range(self.model.config.num_hidden_layers)}, 
                           "value_loss": {f'layer-{i+1}': [] for i in range(self.model.config.num_hidden_layers)},}
-    
+
+        self.k_counter.reset_stats(self.k_counter.num_streams)
+        self.v_counter.reset_stats(self.v_counter.num_streams)
     def load(self):
         # Load dataset
         data_cfg = self.config.data
@@ -164,18 +189,24 @@ class VQLMTrainer:
                 f"[{s} split] #batches {len(dl)}, bsz {exp['input_ids'].size(0)}, seq_len {exp['input_ids'].size(1)}"
             )
         
+        # Load model
         model_cfg = self.config.model
         vq_config = {
             'k_bits': model_cfg.k_bits, 'v_bits': model_cfg.v_bits,
             'use_l2norm': model_cfg.use_l2norm, 'codeword_dim': model_cfg.codeword_dim,
-            'use_ema': model_cfg.use_ema, 'ema_decay': model_cfg.ema_decay, 'ema_eps': model_cfg.ema_eps
+            'use_ema': model_cfg.use_ema, 'ema_decay': model_cfg.ema_decay, 'ema_eps': model_cfg.ema_eps,
+            'init_method': model_cfg.init_method, 'random_proj_dim': model_cfg.random_proj_dim,
         }
         model = OPTForCausalLMVQ.from_pretrained(model_cfg.model_name, vq_config, model_cfg.cache_dir)
-        print("VQ-LLM Loaded:\n  k-bits: {}, v-bits: {}\n  l2Norm: {}, latent dim reduction:{}->{}\n  EMA: {}, decay={}, eps={}".format(
+        print("VQ-LLM Loaded:\n  k-bits: {}, v-bits: {}\n  l2Norm: {}, latent dim reduction:{}->{}\n  EMA: {}, decay={}, eps={}\n  init: {} random proj dimension: {}".format(
             model_cfg.k_bits, model_cfg.v_bits,
             model_cfg.use_l2norm, model.config.hidden_size, model_cfg.codeword_dim,
-            model_cfg.use_ema, model_cfg.ema_decay, model_cfg.ema_eps
+            model_cfg.use_ema, model_cfg.ema_decay, model_cfg.ema_eps, model_cfg.init_method, model_cfg.random_proj_dim,
         ))
+
+        # load codebook stats counter
+        self.k_counter = VQCodebookCounter(2**model_cfg.k_bits, model.config.num_hidden_layers, device=self.args.device)
+        self.v_counter = VQCodebookCounter(2**model_cfg.v_bits, model.config.num_hidden_layers, device=self.args.device)
 
         assert (model.config.hidden_size != model_cfg.codeword_dim), \
             f"requires llm's hidden_size != codeword_dim, but found hidden_size = {model.config.hidden_size} and codeword_dim = {model_cfg.codeword_dim}"
@@ -192,7 +223,7 @@ class VQLMTrainer:
 
         ce_loss = []
         model.eval()
-        for i, inputs in tqdm.tqdm(enumerate(dl), 
+        for i, inputs in tqdm(enumerate(dl), 
                                    total=len(dl), 
                                    desc=f"Evaluation [validation] Full-Precision {model_cfg.model_name}"):
 

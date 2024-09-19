@@ -1,6 +1,8 @@
 import torch, argparse, yaml, random, os
 import numpy as np
 
+from tqdm import tqdm
+
 from vq import VectorQuantizeEMA
 
 def prepare_vqllm_for_training(model):

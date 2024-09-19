@@ -28,10 +28,10 @@ if __name__ == "__main__":
     args, config = parse_args_config()
     
     # if args.use_projection:
-    #     run_base(args, config)
+    run_base(args, config)
     # else:
     #     run_ema(args, config)
-    run_ema_progressive(args, config)
+    # run_ema_progressive(args, config)
 
 """
 python main.py \

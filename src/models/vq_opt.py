@@ -11,7 +11,7 @@ from transformers import AutoConfig
 
 class OPTAttentionVQ(nn.Module):
     """Multi-headed attention from 'Attention Is All You Need' paper"""
-
+    FULL_WINDOW_LEN = 32
     def __init__(
         self,
         config,
@@ -110,6 +110,21 @@ class OPTAttentionVQ(nn.Module):
             ## update full-precision kv cache 
             K_full = torch.cat([K_full, self._shape(k_full, -1, bsz)], dim=2)  # (bsz, num_heads, seq_len + 1, head_dim)
             V_full = torch.cat([V_full, self._shape(v_full, -1, bsz)], dim=2)  # (bsz, num_heads, seq_len + 1, head_dim)
+            
+            # full_prec_len += 1
+            # if full_prec_len == self.FULL_WINDOW_LEN:
+            #     key, value = K_vq_outputs['quant_states'], V_vq_outputs['quant_states']
+            # def consturct_mix_precision_cache(full, quant):
+            #     if full_prec_len == self.FULL_WINDOW_LEN:
+            #         return quant
+            #     return torch.cat(
+            #         [quant[:, :, :-full_prec_len], 
+            #          full[:, :, -full_prec_len:]], dim = 2
+            #     ) 
+            key, value = torch.cat([K_vq_outputs['quant_states'][:,:,:-1],
+                                    self._shape(k_full, -1, bsz)], dim=2) , \
+                         torch.cat([V_vq_outputs['quant_states'][:,:,:-1],
+                                    self._shape(v_full, -1, bsz)], dim=2)
         else:
             ## self_attention [compute kv for input prompt embedding -- prefilling]
             K_full = self.k_proj(hidden_states)     # (bsz, input_len, embed_dim)
@@ -124,12 +139,18 @@ class OPTAttentionVQ(nn.Module):
             K_full = self._shape(K_full, -1, bsz)
             V_full = self._shape(V_full, -1, bsz) 
 
+            # full_prec_len = 0
+            # key, value = K_full, V_full
+
+        # if not self.k_vq.training and not self.v_vq.training:
+        key, value = K_vq_outputs['quant_states'], V_vq_outputs['quant_states']
+
         # TODO: in generation, first step uses full kv full states
         # TODO: in language modeling, always use kv quantized states
-        if not self.quant:
-            key, value = K_full, V_full
-        else:
-            key, value = K_vq_outputs['quant_states'], V_vq_outputs['quant_states']      
+        # if not self.quant:
+        #     key, value = K_full, V_full
+        # else:
+        #     key, value = K_vq_outputs['quant_states'], V_vq_outputs['quant_states']      
             
         if self.is_decoder:
             # if cross_attention save Tuple(torch.Tensor, torch.Tensor) of all cross attention key/value_states.
@@ -142,7 +163,8 @@ class OPTAttentionVQ(nn.Module):
             # modified here
             past_key_value = ( 
                     K_full, V_full,
-                    K_vq_outputs, V_vq_outputs,
+                    K_vq_outputs, V_vq_outputs, 
+                    # full_prec_len
                 )
         ## --------------------------------- ##
         ## KV CACHE MODIFICATION ENDS HERE ##

@@ -51,12 +51,14 @@ class _BaseVectorQuantize(nn.Module):
         Computes euclidean/cosine distance between z and each codewords in codebook
         
         Args:
-            z_e (Tensor): latent with shape (bsz, *, embedding_dim)
+            z_e (Tensor): latent with shape (bsz, ..., embedding_dim)
             codebook (Tensor): embedding weight tensor with shape (num_codewords, embedding_dim)
             
         Returns:
             codes (Tensor): discrete embedding indices for nearest codewords with shape (bsz, *)
         """
+        z_e_shape = z_e.shape
+        z_e = z_e.view(-1, z_e_shape[-1])
 
         if hasattr(self, 'rand_proj'):
             z_e = z_e @ self.rand_proj
@@ -69,9 +71,9 @@ class _BaseVectorQuantize(nn.Module):
         dists = (
             z_e.pow(2).sum(dim=-1, keepdim=True) + \
             codebook.pow(2).sum(dim=-1, keepdim=True).t() - \
-            2 * torch.einsum('bnd,md->bnm', z_e, codebook)
-        ) # (bsz, *, num_codewords)
+            2 * torch.einsum('nd,md->nm', z_e, codebook)
+        ) # (*, num_codewords)
 
-        codes = dists.min(-1).indices
+        codes = dists.min(-1).indices.view(*z_e_shape[:-1])
         return codes
     
