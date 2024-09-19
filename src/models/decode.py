@@ -17,7 +17,7 @@ def eval_long_ppl(model, # hf causal lm
 
     if output_dir:
         os.makedirs(output_dir, exist_ok=True)
-        f = open(f"{output_dir}/log.txt", "w")
+        f = open(f"{output_dir}/decode_log.txt", "w")
 
     model = model.to(device)
     model.eval()
@@ -33,7 +33,6 @@ def eval_long_ppl(model, # hf causal lm
         for idx in pbar:
             # decoding loop (with teacher forcing)
             input_ids = encodings.input_ids[:, idx:idx+1].to(device)
-            print("iteration: ", eval_tokens+1)
             with torch.no_grad():
                 outputs = model(
                     input_ids,
@@ -69,7 +68,7 @@ def eval_long_ppl(model, # hf causal lm
     
     if output_dir:
         f.close()
-        with open(f"{output_dir}/ppl.txt", "w") as f:
+        with open(f"{output_dir}/decode_ppl.txt", "w") as f:
             f.write(f"{ppl.item()}\n")
     return
 
@@ -85,7 +84,7 @@ def train_prefill(model, # hf causal lm
 
     if output_dir:
         os.makedirs(output_dir, exist_ok=True)
-        f = open(f"{output_dir}/log.txt", "w")
+        f = open(f"{output_dir}/prefill_log.txt", "w")
 
     model = model.to(device)
     model.eval()
@@ -132,6 +131,6 @@ def train_prefill(model, # hf causal lm
     
     if output_dir:
         f.close()
-        with open(f"{output_dir}/ppl.txt", "w") as f:
+        with open(f"{output_dir}/prefill_ppl.txt", "w") as f:
             f.write(f"{ppl.item()}\n")
     return
