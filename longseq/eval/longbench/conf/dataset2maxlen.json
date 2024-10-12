@@ -1,0 +1,8 @@
+{
+    "multifieldqa_en": 64,
+    "2wikimqa": 32,
+    "gov_report": 512,
+    "trec": 64,
+    "lcc": 64,
+    "repobench-p": 64
+}
