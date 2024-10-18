@@ -1,6 +1,6 @@
 ## Usage
 
-Implemented evaluation part based on (lm-eval-harness)[https://github.com/EleutherAI/lm-evaluation-harness]. 
+Implemented evaluation part based on [lm-eval-harness](https://github.com/EleutherAI/lm-evaluation-harness). 
 
 ### Structure 
 - `func/data.py`: datasets loader
