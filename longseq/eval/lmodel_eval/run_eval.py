@@ -3,7 +3,7 @@ import os
 import json
 import torch
 from transformers import AutoTokenizer, AutoModelForCausalLM
-from lib.eval import eval_ppl, eval_zero_shot
+from func.eval import eval_ppl, eval_zero_shot
 
 def get_llm(model_name, cache_dir="llm_weights"):
     model = AutoModelForCausalLM.from_pretrained(
