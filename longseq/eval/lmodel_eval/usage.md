@@ -3,8 +3,8 @@
 Implemented evaluation part based on (lm-eval-harness)[https://github.com/EleutherAI/lm-evaluation-harness]. 
 
 ### Structure 
-- `lib/data.py`: datasets loader
-- `lib/eval.py`: functions for calculate perplexity (based on wikitext2) and accuracy (based on lm-eval-harness) respectively.
+- `func/data.py`: datasets loader
+- `func/eval.py`: functions for calculate perplexity (based on wikitext2) and accuracy (based on lm-eval-harness) respectively.
 - `run_eval.py`: computing metric results on the model, with result stats saved into `./results/ppl_results.json` and `./results/zero_shot_results.json`
     -  `task_list` can be selected as needed.
 
