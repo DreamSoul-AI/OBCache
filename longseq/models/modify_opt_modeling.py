@@ -1,11 +1,10 @@
-import numpy as np 
 from typing import Optional, Tuple
 
 import torch
 from torch import nn
 import torch.utils.checkpoint
 
-from transformers.models.opt.modeling_opt import OPTAttention
+
 
 __all__ = ['convert_kvcache_opt_heavy_recent', 'OPTAttention_Mask']
 
@@ -16,8 +15,8 @@ class OPTAttention_Mask(nn.Module):
         self,
         embed_dim: int,
         num_heads: int,
-        heavy_ratio: float,
-        recent_ratio: float,
+        heavy, # (float) ratio / (int) budget size
+        recent, # (float) ratio / (int) budget size
         dropout: float = 0.0,
         is_decoder: bool = False,
         bias: bool = True,
@@ -41,22 +40,31 @@ class OPTAttention_Mask(nn.Module):
         self.q_proj = nn.Linear(embed_dim, embed_dim, bias=bias)
         self.out_proj = nn.Linear(embed_dim, embed_dim, bias=bias)
 
-        self.heavy_budget_ratio = heavy_ratio
-        self.recent_budget_ratio = recent_ratio
-        self.attention_masks_next = None 
-        self.heavy_budget = None
-        self.recent_budget = None
-        self.cache_budget = None
-        self.previous_scores = None
+        self.const_budget = (isinstance(heavy, int) and isinstance(recent, int))
+        if self.const_budget: # budget size is fixed instead of a ratio of prompt len
+            self.heavy_budget = heavy
+            self.recent_budget = recent
+            self.cache_budget = self.heavy_budget + self.recent_budget
+        else:
+            assert 0 <= heavy <= 1 and 0 <= recent <= 1, "budget ratio should be a float in [0, 1]" 
+            self.heavy_budget_ratio = heavy
+            self.recent_budget_ratio = recent
+            self.heavy_budget = None
+            self.recent_budget = None
+            self.cache_budget = None
+
+        self.attention_masks_next = None # fake mask for dropping
+        self.previous_scores = None # store accumulate attn scores
         self.input_length = []
         self.cache_budget_records = []
 
     def _reset_masks(self):
         self.attention_masks_next = None 
-        self.heavy_budget = None
-        self.recent_budget = None
-        self.cache_budget = None
         self.previous_scores = None
+        if not self.const_budget:
+            self.heavy_budget = None
+            self.recent_budget = None
+            self.cache_budget = None
 
     def _shape(self, tensor: torch.Tensor, seq_len: int, bsz: int):
         return tensor.view(bsz, seq_len, self.num_heads, self.head_dim).transpose(1, 2).contiguous()
@@ -135,7 +143,6 @@ class OPTAttention_Mask(nn.Module):
 
     ##### H2O Modification Starts Here #####
     # use attention_masks_next to handle fake dropping 
-    # TODO: needs real dropping implementations (for real-time and long seq tasks)
         if self.attention_masks_next is not None:
             attn_weights = attn_weights * self.attention_masks_next + (1 - self.attention_masks_next) * torch.finfo(attn_weights.dtype).min
         
@@ -151,9 +158,10 @@ class OPTAttention_Mask(nn.Module):
         if not self.previous_scores == None: # decoding: accumulate attention scores
             current_scores_sum[:, :-1] += self.previous_scores #(Enlarge Sequence)
         else:  # pre-filling: compute cache budget
-            self.heavy_budget = int(self.heavy_budget_ratio * current_scores_sum.shape[-1])
-            self.recent_budget = int(self.recent_budget_ratio * current_scores_sum.shape[-1])
-            self.cache_budget = self.heavy_budget + self.recent_budget
+            if not self.const_budget:
+                self.heavy_budget = int(self.heavy_budget_ratio * current_scores_sum.shape[-1])
+                self.recent_budget = int(self.recent_budget_ratio * current_scores_sum.shape[-1])
+                self.cache_budget = self.heavy_budget + self.recent_budget
             self.cache_budget_records.append(self.cache_budget)
             self.input_length.append(attn_weights.shape[-1])
         dtype_attn_weights = attn_weights.dtype
@@ -176,7 +184,7 @@ class OPTAttention_Mask(nn.Module):
             if not self.heavy_budget == 0:
                 _, keep_topk = selected_set.topk(k=self.heavy_budget, dim=-1, largest=True)
                 attn_mask = attn_mask.scatter(-1, keep_topk, 1) # mask on heavy hitters
-
+        
         self.attention_masks_next = attn_mask.clone().unsqueeze(1)
 
         # given the pruning mask, mask off the scores
@@ -224,23 +232,3 @@ class OPTAttention_Mask(nn.Module):
         attn_output = self.out_proj(attn_output)
 
         return attn_output, attn_weights_reshaped, past_key_value
-
-
-def convert_kvcache_opt_heavy_recent(model, config):
-
-    for name, module in reversed(model._modules.items()):
-
-        if len(list(module.children())) > 0:
-            model._modules[name] = convert_kvcache_opt_heavy_recent(module, config)
-
-        if isinstance(module, OPTAttention):
-            model._modules[name] = OPTAttention_Mask(
-                embed_dim=module.embed_dim,
-                num_heads=config.num_attention_heads,
-                heavy_ratio = config.heavy_ratio,
-                recent_ratio = config.recent_ratio,
-                dropout=config.attention_dropout,
-                is_decoder=True,
-                bias=config.enable_bias,
-            )
-    return model

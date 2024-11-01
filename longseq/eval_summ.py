@@ -8,15 +8,10 @@ import os.path
 
 import tqdm
 import torch
-import copy
 
 import rouge
 import numpy as np
 
-from transformers import AutoModelForCausalLM, AutoTokenizer, AutoConfig
-# from transformers.models.llama.configuration_llama import LlamaConfig
-# from utils_real_drop.modify_llama import H2OLlamaForCausalLM, H2OLlamaAttention
-from models.modify_opt_modeling import convert_kvcache_opt_heavy_recent, OPTAttention_Mask
 from utils import *
 
 os.environ['CUDA_LAUNCH_BLOCKING'] = "1"
@@ -39,10 +34,11 @@ def parse_args():
     parser.add_argument("--model_name", type=str, default="")
     parser.add_argument("--cache_dir", type=str, default=None)
 
-    parser.add_argument("--hh_size", type=int, default=1024)
-    parser.add_argument("--recent_size", type=int, default=1024)
-    parser.add_argument("--heavy_ratio", type=float, default=0.1)
-    parser.add_argument("--recent_ratio", type=float, default=0.1)
+    parser.add_argument("--hh_size", type=int, default=None)
+    parser.add_argument("--recent_size", type=int, default=None)
+    parser.add_argument("--hh_ratio", type=float, default=None)
+    parser.add_argument("--recent_ratio", type=float, default=None)
+    parser.add_argument("--real_drop", action="store_true")
 
     parser.add_argument('--enable_h2o_cache', action='store_true')
 
@@ -61,31 +57,6 @@ def parse_args():
     args.device = torch.device("cuda" if torch.cuda.is_available() and not args.no_cuda else "cpu")
     args.n_gpu = 0 if args.no_cuda else torch.cuda.device_count()
     return args
-
-def load(args):
-    """
-    Load model & tokenizer (with heavy hitter implemented)
-    """
-    model_name = args.model_name
-    config = AutoConfig.from_pretrained(model_name, cache_dir=args.cache_dir)
-    tokenizer = AutoTokenizer.from_pretrained(model_name, use_fast=True, cache_dir=args.cache_dir)
-    model = AutoModelForCausalLM.from_pretrained(model_name, cache_dir=args.cache_dir)
-
-    if args.batch_size > 1:
-        tokenizer.pad_token = tokenizer.eos_token
-
-    if args.enable_h2o_cache:
-        print('Enabling H2O KV cache')
-        # config.hh_size = args.hh_size
-        # config.recent_size = args.recent_size
-        config.heavy_ratio = args.heavy_ratio
-        config.recent_ratio = args.recent_ratio
-        checkpoint = copy.deepcopy(model.state_dict())
-        model = convert_kvcache_opt_heavy_recent(model, config)
-        model.load_state_dict(checkpoint)
-
-    return model, tokenizer
-
 
 def prep_data(input_path, sample_num):
     """
@@ -114,7 +85,7 @@ def gen_loop(args, model, tokenizer, requests):
     
     pbar = tqdm.tqdm(total=len(requests))
     for request in requests:
-        result = {'request': request, 'result': {}}
+        result = {'result': {}} #, 'request': request}
         prompt = request['article']
         label = request['summary_gt']
 
@@ -132,14 +103,17 @@ def gen_loop(args, model, tokenizer, requests):
             )
         
         # store h2o budget history
-        attn_layer = model.get_decoder().layers[0].self_attn
-        heavy_budget = attn_layer.heavy_budget, 
-        recent_budget = attn_layer.recent_budget, 
-        
+        if args.enable_h2o_cache:
+            attn_layer = model.get_decoder().layers[0].self_attn
+            heavy_budget = attn_layer.heavy_budget
+            recent_budget = attn_layer.recent_budget
+        else:
+            heavy_budget, recent_budget = input_ids.size(1), input_ids.size(1)
+
         # clear h2o masks
         if args.enable_h2o_cache: 
             for _, m in model.named_modules():
-                if isinstance(m, OPTAttention_Mask):
+                if isinstance(m, FakeHHOPTAttention) or isinstance(m, RealHHOPTAttention):
                     m._reset_masks()
 
         # post-process decoded tokens
@@ -156,27 +130,16 @@ def gen_loop(args, model, tokenizer, requests):
         r2.append(scores['rouge-2']['f'])
         rl.append(scores['rouge-l']['f'])
 
-        
         # saving outputs
         result['result'] = {
-            "choices": [
-                    {
-                        "text": generate_text,
-                        "logprobs": {
-                            "tokens": tokens, 
-                            "token_logprobs": logprobs, 
-                            "top_logprobs": top_logprobs, 
-                            "text_offset": []
-                            }, 
-                        "h2o": {
-                            "heavy_budget": heavy_budget, 
-                            "recent_budget": recent_budget, 
-                            "cache_budget": heavy_budget + recent_budget
-                            },
-                        "finish_reason": "length"
-                    }
-                ], 
-                "request_time": { "batch_time": 0, "batch_size": 1 }
+            "decoded_text": generate_text,
+            "gt_text": label,
+            "input_length": input_ids.size(1),
+            "hh_budget": heavy_budget,
+            "recent_budget": recent_budget,
+            "rouge-1": round(scores['rouge-1']['f'], 4),
+            "rouge-2": round(scores['rouge-2']['f'], 4),
+            "rouge-l": round(scores['rouge-l']['f'], 4)
             }
         
         pbar.update(1)
@@ -187,6 +150,7 @@ def gen_loop(args, model, tokenizer, requests):
         results.append(result)
         
     pbar.close()
+    print('Results: Rouge-1: {:.6f}, Rouge-2: {:.6f}, Rouge-l: {:.6f}'.format(np.mean(r1), np.mean(r2), np.mean(rl)))
     return results
 
 def save_results(results, output_path, exp_name):
@@ -203,7 +167,11 @@ if __name__ == '__main__':
     args = parse_args()
     set_seed(args)
 
-    model, tokenizer = load(args)
+    model, tokenizer = load(args.model_name, args.cache_dir, args.enable_h2o_cache, 
+                            args.hh_size, args.recent_size, args.hh_ratio, args.recent_ratio, 
+                            args.real_drop)
+    if args.batch_size > 1:
+        tokenizer.pad_token = tokenizer.eos_token
     model.eval()
     model = model.to(args.device)
     
@@ -219,9 +187,25 @@ python eval_summ.py \
     --model_name facebook/opt-125m \
     --input_path ../../data/helm/xsum_0shot.jsonl \
     --output_path ../../outputs/h2o \
+    --hh_ratio 0.1 \
+    --recent_ratio 0.1 \
     --exp_name xsum0shot_opt125m_0.1_0.1 \
     --sample_num 5 \
     --cache_dir ../../ \
     --enable_h2o_cache \
     --no_cuda
+
+python eval_summ.py \
+    --model_name facebook/opt-125m \
+    --input_path ../../data/helm/xsum_0shot.jsonl \
+    --output_path ../../outputs/h2o \
+    --hh_size 24 \
+    --recent_size 256 \
+    --exp_name xsum0shot_opt125m_24_256 \
+    --sample_num 5 \
+    --cache_dir ../../ \
+    --enable_h2o_cache \
+    --no_cuda
+
+
 """

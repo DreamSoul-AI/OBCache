@@ -3,16 +3,10 @@ Used to perform real-time generation with H2O cache enabled
 """
 import argparse
 
-import tqdm
 import torch
-import copy
-
 import numpy as np
 
-from transformers import AutoModelForCausalLM, AutoTokenizer, AutoConfig
-from models.modify_opt_modeling import convert_kvcache_opt_heavy_recent, OPTAttention_Mask
 from utils import *
-
 
 def set_seed(args):
     np.random.seed(args.seed)
@@ -26,10 +20,11 @@ def parse_args():
     parser.add_argument("--model_name", type=str, default="")
     parser.add_argument("--cache_dir", type=str, default=None)
 
-    parser.add_argument("--hh_size", type=int, default=1024)
-    parser.add_argument("--recent_size", type=int, default=1024)
-    parser.add_argument("--heavy_ratio", type=float, default=0.1)
-    parser.add_argument("--recent_ratio", type=float, default=0.1)
+    parser.add_argument("--hh_size", type=int, default=None)
+    parser.add_argument("--recent_size", type=int, default=None)
+    parser.add_argument("--hh_ratio", type=float, default=None)
+    parser.add_argument("--recent_ratio", type=float, default=None)
+    parser.add_argument("--real_drop", action="store_true")
     parser.add_argument("--max_gen_len", type=int, default=32)
 
     parser.add_argument('--enable_h2o_cache', action='store_true')
@@ -48,32 +43,6 @@ def parse_args():
     args.device = torch.device("cuda" if torch.cuda.is_available() and not args.no_cuda else "cpu")
     args.n_gpu = 0 if args.no_cuda else torch.cuda.device_count()
     return args
-
-
-def load(args):
-    """
-    Load model & tokenizer (with heavy hitter implemented)
-    """
-    model_name = args.model_name
-    config = AutoConfig.from_pretrained(model_name, cache_dir=args.cache_dir)
-    tokenizer = AutoTokenizer.from_pretrained(model_name, use_fast=True, cache_dir=args.cache_dir)
-    model = AutoModelForCausalLM.from_pretrained(model_name, cache_dir=args.cache_dir)
-
-    if args.batch_size > 1:
-        tokenizer.pad_token = tokenizer.eos_token
-
-    if args.enable_h2o_cache:
-        print('Enabling H2O KV cache')
-        # config.hh_size = args.hh_size
-        # config.recent_size = args.recent_size
-        config.heavy_ratio = args.heavy_ratio
-        config.recent_ratio = args.recent_ratio
-        checkpoint = copy.deepcopy(model.state_dict())
-        model = convert_kvcache_opt_heavy_recent(model, config)
-        model.load_state_dict(checkpoint)
-
-    return model, tokenizer
-
 
 def prep_data():
     """
@@ -120,7 +89,7 @@ def gen_loop(args, model, tokenizer, prompt_text):
                 skip_special_tokens=True,
                 clean_up_tokenization_spaces=True,
                 spaces_between_special_tokens=False,
-            ).strip().split(" ")
+            ).strip().split(" ") # NOTE: when tokens are repetitive, this can yield no flush display bugs
         
         now = len(generated_text) - 1
         if now > pos:
@@ -138,7 +107,11 @@ if __name__ == '__main__':
     args = parse_args()
     set_seed(args)
 
-    model, tokenizer = load(args)
+    model, tokenizer = load(args.model_name, args.cache_dir, args.enable_h2o_cache, 
+                            args.hh_size, args.recent_size, args.hh_ratio, args.recent_ratio, 
+                            args.real_drop)
+    if args.batch_size > 1:
+        tokenizer.pad_token = tokenizer.eos_token
     model.eval()
     model = model.to(args.device)
     
@@ -151,6 +124,17 @@ if __name__ == '__main__':
 python eval_streaming_gen.py \
     --model_name facebook/opt-125m \
     --cache_dir ../../ \
+    --hh_size 24 \
+    --recent_size 256 \
+    --max_gen_len 3000 \
+    --enable_h2o_cache \
+    --no_cuda
+
+python eval_streaming_gen.py \
+    --model_name facebook/opt-125m \
+    --cache_dir ../../ \
+    --hh_ratio 0.1 \
+    --recent_ratio 0.1 \
     --max_gen_len 3000 \
     --enable_h2o_cache \
     --no_cuda

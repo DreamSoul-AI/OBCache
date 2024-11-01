@@ -3,16 +3,11 @@ Used to evaluate perplexity with H2O cache enabled
 """
 import argparse
 import os.path
-
 import tqdm
 import torch
-import copy
-
 import numpy as np
 
-from transformers import AutoModelForCausalLM, AutoTokenizer, AutoConfig
 from datasets import Dataset as HF_Dataset
-from models.modify_opt_modeling import convert_kvcache_opt_heavy_recent, OPTAttention_Mask
 from utils import *
 
 def set_seed(args):
@@ -31,10 +26,11 @@ def parse_args():
     parser.add_argument("--model_name", type=str, default="")
     parser.add_argument("--cache_dir", type=str, default=None)
 
-    parser.add_argument("--hh_size", type=int, default=1024)
-    parser.add_argument("--recent_size", type=int, default=1024)
-    parser.add_argument("--heavy_ratio", type=float, default=0.1)
-    parser.add_argument("--recent_ratio", type=float, default=0.1)
+    parser.add_argument("--hh_size", type=int, default=None)
+    parser.add_argument("--recent_size", type=int, default=None)
+    # parser.add_argument("--hh_ratio", type=float, default=None)
+    # parser.add_argument("--recent_ratio", type=float, default=None)
+    parser.add_argument("--real_drop", action="store_true")
 
     parser.add_argument('--enable_h2o_cache', action='store_true')
 
@@ -55,31 +51,6 @@ def parse_args():
     args.n_gpu = 0 if args.no_cuda else torch.cuda.device_count()
     return args
 
-
-def load(args):
-    """
-    Load model & tokenizer (with heavy hitter implemented)
-    """
-    model_name = args.model_name
-    config = AutoConfig.from_pretrained(model_name, cache_dir=args.cache_dir)
-    tokenizer = AutoTokenizer.from_pretrained(model_name, use_fast=True, cache_dir=args.cache_dir)
-    model = AutoModelForCausalLM.from_pretrained(model_name, cache_dir=args.cache_dir)
-
-    if args.batch_size > 1:
-        tokenizer.pad_token = tokenizer.eos_token
-
-    if args.enable_h2o_cache:
-        print('Enabling H2O KV cache')
-        # config.hh_size = args.hh_size
-        # config.recent_size = args.recent_size
-        config.heavy_ratio = args.heavy_ratio
-        config.recent_ratio = args.recent_ratio
-        checkpoint = copy.deepcopy(model.state_dict())
-        model = convert_kvcache_opt_heavy_recent(model, config)
-        model.load_state_dict(checkpoint)
-
-    return model, tokenizer
-
 @torch.no_grad()
 def eval_ppl_loop(args, model, tokenizer, data: HF_Dataset, num_eval_tokens = 4000000):
     if args.output_path:
@@ -90,20 +61,13 @@ def eval_ppl_loop(args, model, tokenizer, data: HF_Dataset, num_eval_tokens = 40
 
     past_key_values = None
     eval_tokens, nlls = 0, []
-
-    # take the first seq as pre-filling stage
-    prefill_encodings = tokenizer(data["text"][3], return_tensors="pt") # better choose a long text prompt
-    outputs = model(prefill_encodings.input_ids.to(model.device), 
-                    labels=prefill_encodings.input_ids.to(model.device), 
-                    use_cache=True)
-    past_key_values = outputs.past_key_values
-    nlls.append(outputs.loss.unsqueeze(0))
-    attn_layer = model.get_decoder().layers[0].self_attn
-    print(f"heavy_budget: {attn_layer.heavy_budget} recent_budget: {attn_layer.recent_budget} cache_budget: {attn_layer.cache_budget}", file=f)
-    print(f"[prefilling] nll: {nlls[0].item():.2f}, ppl: {torch.exp(nlls[0]).item():.2f}", file=f)
+    
+    if args.enable_h2o_cache:
+        attn_layer = model.get_decoder().layers[0].self_attn
+        print(f"heavy_budget: {attn_layer.heavy_budget} recent_budget: {attn_layer.recent_budget} cache_budget: {attn_layer.cache_budget}", file=f)
     
     # decoding loop (with teacher forcing)
-    for text in data["text"][4:args.sample_num+3]:
+    for text in data["text"][:args.sample_num]:
         encodings = tokenizer(text, return_tensors="pt")
         seq_len = encodings.input_ids.size(1)
         
@@ -122,7 +86,7 @@ def eval_ppl_loop(args, model, tokenizer, data: HF_Dataset, num_eval_tokens = 40
             neg_log_likelihood = loss_fn(logits, label)
 
             nlls.append(neg_log_likelihood)
-            desc = f"[decoding] nll: {neg_log_likelihood.item():.2f}, ppl: {torch.exp(neg_log_likelihood).item():.2f}" \
+            desc = f"[decoding] eval_tokens: {eval_tokens} nll: {neg_log_likelihood.item():.2f}, ppl: {torch.exp(neg_log_likelihood).item():.2f}" \
                 
             pbar.set_description(desc)
             if args.output_path:
@@ -141,7 +105,11 @@ if __name__ == "__main__":
     args = parse_args()
     set_seed(args)
 
-    model, tokenizer = load(args)
+    model, tokenizer = load(args.model_name, args.cache_dir, args.enable_h2o_cache, 
+                            args.hh_size, args.recent_size, None, None, 
+                            args.real_drop)
+    if args.batch_size > 1:
+        tokenizer.pad_token = tokenizer.eos_token
     model.eval()
     model = model.to(args.device)
 
@@ -156,10 +124,10 @@ if __name__ == "__main__":
 python eval_perplexity.py \
     --model_name facebook/opt-125m \
     --output_path ../../outputs/h2o \
-    --exp_name wikitext_opt125m_ppl \
-    --sample_num 5 \
+    --exp_name wikitext_opt125m_baseline \
+    --sample_num 5000 \
+    --eval_token_num 2500 \
     --cache_dir ../../ \
-    --enable_h2o_cache \
     --no_cuda
 
 """
