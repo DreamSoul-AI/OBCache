@@ -1,15 +1,11 @@
 from typing import Optional, Tuple
 
 import torch
-from torch import nn
-import torch.utils.checkpoint
+import torch.nn as nn
 
-MAINTAIN_GLOBAL = True
 __all__ = ['convert_kvcache_opt_heavy_recent', 'OPTAttention_Mask']
-if MAINTAIN_GLOBAL:
-    print("H2O modified to maintain global attn scores!")
 
-class OPTAttention_Mask(nn.Module):
+class OPTAttention_Mask(torch.nn.Module):
     """Multi-headed attention from 'Attention Is All You Need' paper"""
 
     def __init__(
@@ -144,23 +140,17 @@ class OPTAttention_Mask(nn.Module):
 
     ##### H2O Modification Starts Here #####
     # use attention_masks_next to handle fake dropping 
-        if MAINTAIN_GLOBAL: 
-            attn_weights_full = attn_weights
         if self.attention_masks_next is not None:
             attn_weights = attn_weights * self.attention_masks_next + (1 - self.attention_masks_next) * torch.finfo(attn_weights.dtype).min
 
         # upcast to fp32 if the weights are in fp16. Please see https://github.com/huggingface/transformers/pull/17437
         if attn_weights.dtype == torch.float16:
             attn_weights = nn.functional.softmax(attn_weights, dim=-1, dtype=torch.float32).to(torch.float16)
-            if MAINTAIN_GLOBAL: attn_weights_full = nn.functional.softmax(attn_weights_full, dim=-1, dtype=torch.float32).to(torch.float16)
         else:
             attn_weights = nn.functional.softmax(attn_weights, dim=-1)
-            if MAINTAIN_GLOBAL: attn_weights_full = nn.functional.softmax(attn_weights_full, dim=-1)
 
         # attn_weights (heads, q-tokens, k-tokens) 16, 15, 15 // 16, 1, 16
-        
-        if not MAINTAIN_GLOBAL: current_scores_sum = attn_weights.sum(1) # (heads, k-tokens)
-        else: current_scores_sum = attn_weights_full.sum(1) # (heads, k-tokens)
+        current_scores_sum = attn_weights.sum(1) # (heads, k-tokens)
     
         if not self.previous_scores == None: # decoding: accumulate attention scores
             current_scores_sum[:, :-1] += self.previous_scores #(Enlarge Sequence)
@@ -190,6 +180,7 @@ class OPTAttention_Mask(nn.Module):
 
             if not self.heavy_budget == 0:
                 _, keep_topk = selected_set.topk(k=self.heavy_budget, dim=-1, largest=True)
+                # prune_idx = ?
                 attn_mask = attn_mask.scatter(-1, keep_topk, 1) # mask on heavy hitters
 
         self.attention_masks_next = attn_mask.clone().unsqueeze(1)
@@ -197,9 +188,6 @@ class OPTAttention_Mask(nn.Module):
         # given the pruning mask, mask off the scores
         score_mask = attn_mask[:,:-1]
         score_mask[:, -self.recent_budget:] = 1
-        if MAINTAIN_GLOBAL:
-            # keeping all scores (an upper bound)
-            score_mask = torch.ones(current_scores_sum.shape[0], current_scores_sum.shape[1]).to(dtype_attn_weights).to(attn_weights_devices)
         self.previous_scores = self.previous_scores * score_mask
     ##### H2O Modification Ends Here #####
 
