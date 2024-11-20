@@ -34,13 +34,15 @@ class HeavyHitterOracle:
         return (k_hh_recent, v_hh_recent)
     
     def select_hh(self, past_key_values, num_coming=0):
-        
+        """
+        - can only be used in each attention layer, past_key_values is (key_states, value_states) with each shape of (bsz, num_heads, seq_len, head_dim) -> seq_dim = 2
+        """
         # pre-filling stage
         if past_key_values is None:
             return None
         
         # kv budget not filled
-        seq_len = past_key_values[0][0].size(self.k_seq_dim)
+        seq_len = past_key_values[0].size(self.k_seq_dim)
         if seq_len + num_coming <= self.cache_size: 
             return past_key_values
 
@@ -68,9 +70,13 @@ class HeavyHitterOracle:
         return (k_hh_recent, v_hh_recent)
 
     def _update_hh_score(self, attn_score_cache):
+        """
+        Args:
+            attn_score_cache: Tensor of shape (bsz, num_heads, q_len, kv_len), attention distribution after softmax
+        """
 
         num_new_tokens = attn_score_cache.shape[2]
-
+        
         if self.hh_score is None:
             self.hh_score = attn_score_cache.sum(0).sum(1)
         else:
@@ -82,7 +88,7 @@ class HeavyHitterOracle:
     def _clean_scores(self):
         
         self.hh_score = None
-
+        # hh_score: Tensor of shape (q_len, kv_len)
 
 def slice2d(x, start, end):
     return x[:, :, start:end, ...]
@@ -129,19 +135,47 @@ class AttentionSink:
         return self.rolling_kv_sink(past_key_values, num_coming)
     
     def rolling_kv_sink(self, past_key_values, num_coming=0):
-
+        """
+        - when used in each attention layer, past_key_values is (key_states, value_states) with each shape of (bsz, num_heads, seq_len, head_dim) -> seq_dim = 2
+        - when used in model forward output, past_key_values is ((key_states, value_states), ... * num_attn_layers) with each shape of (bsz, num_heads, seq_len, head_dim) -> seq_dim = 2
+        """
         # pre-filling stage
         if past_key_values is None:
             return None
         
-        # kv budget not filled
-        seq_len = past_key_values[0][0].size(self.k_seq_dim)
-        if seq_len + num_coming <= self.cache_size: 
-            return past_key_values
+        # model forward output
+        if isinstance(past_key_values[0], tuple): 
+            seq_len = past_key_values[0][0].size(self.k_seq_dim)
+
+            # kv budget not filled
+            if seq_len + num_coming <= self.cache_size: 
+                return past_key_values
+            
+            # keep sink tokens, and recent tokens
+            return [
+                [
+                    torch.cat([
+                        self.k_slice(k, 0, self.start_size),
+                        self.k_slice(k, seq_len - self.recent_size + num_coming, seq_len)], dim=self.k_seq_dim,
+                        ),
+                    torch.cat([
+                        self.v_slice(v, 0, self.start_size),
+                        self.v_slice(v, seq_len - self.recent_size + num_coming, seq_len)], dim=self.v_seq_dim,
+                        ),
+                ]
+                for k, v in past_key_values
+            ]
         
-        # keep sink tokens, and recent tokens
-        return [
-            [
+        # output at each attention layer
+        else:
+            seq_len = past_key_values[0].size(self.k_seq_dim)
+
+            # kv budget not filled
+            if seq_len + num_coming <= self.cache_size: 
+                return past_key_values
+            
+            k, v = past_key_values
+            past_key_values = [
                 torch.cat([
                     self.k_slice(k, 0, self.start_size),
                     self.k_slice(k, seq_len - self.recent_size + num_coming, seq_len)], dim=self.k_seq_dim,
@@ -151,5 +185,4 @@ class AttentionSink:
                     self.v_slice(v, seq_len - self.recent_size + num_coming, seq_len)], dim=self.v_seq_dim,
                     ),
             ]
-            for k, v in past_key_values
-        ]
+            return past_key_values
