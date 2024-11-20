@@ -66,7 +66,7 @@ class HeavyHitterOracle:
         v_hh_recent = past_key_values[1].squeeze()[mask].view(bsz, num_heads, -1, head_dim)
 
         # prune attn scores for evicted tokens
-        self.hh_score = self.hh_score[mask].view(num_heads, self.cache_size)
+        self.hh_score = self.hh_score[mask].view(num_heads, self.cache_size - num_coming) # in streaming, need to reserve num_coming (next prompt length) additional cache budget 
         return (k_hh_recent, v_hh_recent)
 
     def _update_hh_score(self, attn_score_cache):
@@ -88,7 +88,7 @@ class HeavyHitterOracle:
     def _clean_scores(self):
         
         self.hh_score = None
-        # hh_score: Tensor of shape (q_len, kv_len)
+        # hh_score: Tensor of shape (num_heads, kv_len)
 
 def slice2d(x, start, end):
     return x[:, :, start:end, ...]
