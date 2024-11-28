@@ -22,6 +22,8 @@ def set_seed(seed):
     torch.manual_seed(seed) 
     torch.cuda.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
 
 
 def load(model_name: str, 
@@ -29,16 +31,20 @@ def load(model_name: str,
          algo: str,
          hh_size: int = None,
          sink_size: int = None,
-         recent_size: int = None):
+         recent_size: int = None,
+         half_prec: bool = False):
     """
     Load model & tokenizer (with h2o / sink enabled)
     """
-    config = AutoConfig.from_pretrained(model_name, cache_dir=cache_dir)
-    tokenizer = AutoTokenizer.from_pretrained(model_name, use_fast=True, cache_dir=cache_dir)
-    model = AutoModelForCausalLM.from_pretrained(model_name, cache_dir=cache_dir)
+    config = AutoConfig.from_pretrained(model_name, cache_dir=cache_dir, trust_remote_code=True)
+    tokenizer = AutoTokenizer.from_pretrained(model_name, use_fast=True, cache_dir=cache_dir, trust_remote_code=True)
+    model = AutoModelForCausalLM.from_pretrained(model_name, cache_dir=cache_dir, 
+                                                 device_map="auto",
+                                                 torch_dtype=torch.float16 if half_prec else torch.float32,
+                                                 trust_remote_code=True)
 
     if algo is None: 
-        print("Loaded full precision model")
+        print("Loaded vanilla model with dense attention")
         return model, tokenizer
 
     if algo not in ENABLE_EVICTION_FUNCS.keys():
