@@ -83,14 +83,16 @@ def run():
 
         gen_config = LMGenerationConfig(max_gen_length=request['max_tokens'],
                         do_sample=True, temperature=request['temperature'], top_p=request['top_p']) 
+        
+        past_key_values.reset() # reset cache for each new prompt
         outputs = lm_generator.generate(text, gen_config, past_key_values)
+        
         generated_text = outputs.generated_text[: outputs.generated_text.find(request['stop'][0])]
 
         scores = metric_func.get_scores(generated_text, request['summary_gt'])[0]
         r1.append(scores['rouge-1']['f'])
         r2.append(scores['rouge-2']['f'])
         rl.append(scores['rouge-l']['f'])
-
 
         results.append({
             "decoded_text": generated_text,
@@ -122,9 +124,9 @@ if __name__ == "__main__":
 
 python eval_gen.py \
     --input_path ../data/helm/xsum_0shot.jsonl \
-    --save_path ./exp_summ/ \
+    --save_path ../exp_summ/ \
     --exp_name xsum_output \
-    --model_name /Desktop/Qwen2-0.5B-Instruct \
+    --model_name /Users/tracy/Desktop/Qwen2-0.5B-Instruct \
     --cache_config_path conf/kv/sink_base.yaml \
     --num_eval_sample 2
 
