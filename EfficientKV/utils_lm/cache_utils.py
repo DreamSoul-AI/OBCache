@@ -1060,6 +1060,14 @@ class SinkCache(Cache):
             self.value_cache[layer_idx] = torch.cat([sink_values, values_to_keep, value_states], dim=-2)
 
         return self.key_cache[layer_idx], self.value_cache[layer_idx]
+    
+    def reset(self):
+        self.key_cache = []
+        self.value_cache = []
+        self.cos_sin_rerotation_cache = {}
+        self._cos_cache = None
+        self._sin_cache = None
+        self._seen_tokens = 0
 
 
 class StaticCache(Cache):
@@ -2210,12 +2218,3 @@ class OffloadedStaticCache(StaticCache):
         self._device_key_cache[layer_idx & 1].copy_(self.key_cache[layer_idx], non_blocking=True)
         self._device_value_cache[layer_idx & 1].copy_(self.value_cache[layer_idx], non_blocking=True)
 
-
-class H2OCache(Cache):
-
-    def __init__(self, window_length: int, num_heavy_tokens: int) -> None:
-
-        pass
-
-        # use hook for this 
-        # since we need to store attention weights
