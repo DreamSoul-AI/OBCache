@@ -70,7 +70,7 @@ class LMGenerator:
                  prompt: str, 
                  gen_config: LMGenerationConfig,
                  past_key_values: Cache,
-                 pbar: bool = False):
+                 use_pbar: bool = False):
         """Standard language model decoding given a prompt with cache functionality"""
         
         input_ids = self._prepare_inputs(prompt).input_ids
@@ -78,13 +78,15 @@ class LMGenerator:
         if bsz > 1:
             raise ValueError("Batch size > 1 is not supported")
         
-        if pbar: 
-            pbar = tqdm(total=gen_config.max_gen_length, desc="Generating")
+        if use_pbar: 
+            pbar = tqdm(total=gen_config.max_gen_length)
 
         # Pre-filling
         outputs = self.model(input_ids=input_ids, past_key_values=past_key_values, use_cache=True)
         pred_token_idx = self._decode_next_from_logits(outputs.logits[:, -1, :], gen_config)
-        if pbar: pbar.update(1)
+        if use_pbar: 
+            pbar.update(1)
+            pbar.set_description(f"[Pre-filling] cache size = {past_key_values.get_seq_length()}")
         
         # Decoding
         generated_ids = [pred_token_idx.item()]
@@ -93,7 +95,9 @@ class LMGenerator:
             pred_token_idx = self._decode_next_from_logits(outputs.logits[:, -1, :], gen_config)
             generated_ids.append(pred_token_idx.item())
 
-            if pbar: pbar.update(1)
+            if use_pbar: 
+                pbar.update(1)
+                pbar.set_description(f"[Decoding] cache size = {past_key_values.get_seq_length()}")
 
             if pred_token_idx == self.tokenizer.eos_token_id and (
                 step+1 >= gen_config.min_gen_length):  break
