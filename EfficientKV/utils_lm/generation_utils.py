@@ -122,14 +122,14 @@ class LMGenerator:
                         exp_name: str = None):
         """Evaluate language modeling ability on a given text corpus with cache functionality"""
         
-        save_path = "./exp_ppl/" if save_path is None else save_path
+        save_path = "../exp_ppl/" if save_path is None else save_path
         exp_name = "ppl_output.txt" if exp_name is None else f"{exp_name}.txt"   
         os.makedirs(save_path, exist_ok=True)
         f = open(os.path.join(save_path, exp_name), "w")
         
         loss_fn = torch.nn.CrossEntropyLoss(reduction="none")
         eval_tokens, nlls = 0, []
-        pretrain_max_len = self.model.config.max_position_embeddings
+        max_cache_size = past_key_values.get_max_cache_shape()
         
         for text in data:
             
@@ -139,14 +139,16 @@ class LMGenerator:
             pbar = tqdm(range(0, seq_len-1))
             for idx in pbar:
                 input_ids = encodings.input_ids[:, idx:idx+1].to(self.model.device)
-                outputs = self.model(input_ids, past_key_values=past_key_values, use_cache=True)
+                outputs = self.model(input_ids, past_key_values=past_key_values, use_cache=True, output_attentions=True)
 
                 logits = outputs.logits.view(-1, self.model.config.vocab_size)
                 label = encodings.input_ids[:, idx+1 : idx+2].to(logits.device).view(-1)
                 neg_log_likelihood = loss_fn(logits, label)
 
                 nlls.append(neg_log_likelihood)
-                desc = f"[decoding] eval_tokens: {eval_tokens+1} nll: {neg_log_likelihood.item():.2f}, ppl: {torch.exp(neg_log_likelihood).item():.2f}" \
+                desc = (f"[decoding] eval_tokens: {eval_tokens+1} cache budget: {past_key_values.get_seq_length()} "
+                        f"nll: {neg_log_likelihood.item():.2f}, ppl: {torch.exp(neg_log_likelihood).item():.2f}"
+                    )
                     
                 pbar.set_description(desc)    
                 print(desc, file=f, flush=True)
@@ -163,9 +165,9 @@ class LMGenerator:
         ppl = torch.exp(torch.stack(nlls).mean())
         print(f"Final perplexity evaluated on all {eval_tokens} tokens:", ppl.item(), file=f, flush=True)
 
-        if len(nlls) > pretrain_max_len:
-            ppl_above_maxlen = torch.exp(torch.stack(nlls[pretrain_max_len:]).mean())
-            print(f"Final perplexity evaluated on {pretrain_max_len+1} ~ {eval_tokens} tokens above pretrained max length", ppl_above_maxlen.item(), file=f, flush=True)
+        if len(nlls) > max_cache_size:
+            ppl_above_maxlen = torch.exp(torch.stack(nlls[max_cache_size:]).mean())
+            print(f"Final perplexity evaluated on {max_cache_size+1} ~ {eval_tokens} tokens when cache is evicted", ppl_above_maxlen.item(), file=f, flush=True)
 
         return
     

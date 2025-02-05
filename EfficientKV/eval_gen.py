@@ -55,14 +55,13 @@ def run():
     args = parse_args()
     seed_everything(args.seed)
 
-    model, tokenizer = load_models(args.model_name)
+    model, tokenizer, past_key_values = load_models(args.model_name, args.cache_config_path)
     print("model and tokenizer loaded")
     model.eval()
     model = model.to(args.device)
     print(f"model moved to {args.device}")
 
     lm_generator = LMGenerator(model, tokenizer)
-    past_key_values = load_cache_utils(args.cache_config_path)
 
     requests = prep_data(args.input_path, args.num_eval_sample)
     print("data loaded -- {} samples to evaluate".format(len(requests)))
@@ -81,7 +80,7 @@ def run():
         ]   # required step for Qwen2-Instruct
         text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
 
-        gen_config = LMGenerationConfig(max_gen_length=request['max_tokens'],
+        gen_config = LMGenerationConfig(max_gen_length=request['max_tokens'], min_gen_length=12,
                         do_sample=True, temperature=request['temperature'], top_p=request['top_p']) 
         
         past_key_values.reset() # reset cache for each new prompt
@@ -125,9 +124,17 @@ if __name__ == "__main__":
 python eval_gen.py \
     --input_path ../data/helm/xsum_0shot.jsonl \
     --save_path ../exp_summ/ \
-    --exp_name xsum_output \
-    --model_name /Users/tracy/Desktop/Qwen2-0.5B-Instruct \
+    --exp_name toy_xsum0shot_sink_4_256 \
+    --model_name Qwen/Qwen2-0.5B-Instruct \
     --cache_config_path conf/kv/sink_base.yaml \
-    --num_eval_sample 2
+    --num_eval_sample 5
 
+    
+python eval_gen.py \
+    --input_path ../data/helm/xsum_0shot.jsonl \
+    --save_path ../exp_summ/ \
+    --exp_name toy_xsum0shot_h2o_4_256 \
+    --model_name Qwen/Qwen2-0.5B-Instruct \
+    --cache_config_path conf/kv/h2o_base.yaml \
+    --num_eval_sample 5
 """

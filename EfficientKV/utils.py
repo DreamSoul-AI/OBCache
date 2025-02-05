@@ -26,12 +26,25 @@ def seed_everything(seed):
     torch.backends.cudnn.benchmark = False
 
 
-def load_models(model_name):
+def load_models(model_name, cache_config_path):
     # TODO: add half-precision loading, etc.
     model = AutoModelForCausalLM.from_pretrained(model_name)
     tokenizer = AutoTokenizer.from_pretrained(model_name)
 
-    return model, tokenizer
+    cache_config = read_yaml(cache_config_path)
+    cache_type = cache_config["cache_type"]
+    cache_params = cache_config["cache_params"]
+    
+    if cache_type not in cache_maps:
+        raise ValueError(f"Cache type {cache_type} not supported")
+
+    if cache_type == "h2o-cache":
+        past_key_values = cache_maps[cache_type](model, **cache_params)
+    else:
+        past_key_values = cache_maps[cache_type](**cache_params)
+    
+    print(f"Cache type: {cache_type} loaded with params: \n{cache_params}")
+    return model, tokenizer, past_key_values
 
 
 def dict2namespace(config):
@@ -51,18 +64,3 @@ def read_yaml(pth):
     with open(pth, 'r') as f:
         config = yaml.safe_load(f)
     return config
-
-
-def load_cache_utils(cache_config_path):
-    
-    cache_config = read_yaml(cache_config_path)
-    cache_type = cache_config["cache_type"]
-    cache_params = cache_config["cache_params"]
-    
-    if cache_type not in cache_maps:
-        raise ValueError(f"Cache type {cache_type} not supported")
-
-    past_key_values = cache_maps[cache_type](**cache_params)
-    print(f"Cache type: {cache_type} loaded with params: \n{cache_params}")
-    
-    return past_key_values

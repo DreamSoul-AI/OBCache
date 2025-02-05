@@ -1,4 +1,4 @@
 cache_type: sink-cache
 cache_params:
-  window_length: 32
+  window_length: 256
   num_sink_tokens: 4

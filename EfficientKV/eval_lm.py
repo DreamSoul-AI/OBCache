@@ -30,14 +30,13 @@ def run():
     args = parse_args()
     seed_everything(args.seed)
 
-    model, tokenizer = load_models(args.model_name)
+    model, tokenizer, past_key_values = load_models(args.model_name, args.cache_config_path)
     print("model and tokenizer loaded")
     model.eval()
     model = model.to(args.device)
     print(f"model moved to {args.device}")
 
     lm_generator = LMGenerator(model, tokenizer)
-    past_key_values = load_cache_utils(args.cache_config_path)
 
     from datasets import load_dataset
     data = load_dataset('wikitext', 'wikitext-2-raw-v1', split='test')
@@ -55,10 +54,16 @@ if __name__ == "__main__":
 
 """
 python eval_lm.py \
-    --save_path ./exp_ppl/ \
-    --exp_name ppl_output \
-    --model_name /Desktop/Qwen2-0.5B-Instruct \
+    --save_path ../exp_ppl/ \
+    --exp_name toy_ppl_sink_4_256 \
+    --model_name Qwen/Qwen2-0.5B-Instruct \
     --cache_config_path conf/kv/sink_base.yaml \
-    --num_eval_token 3000
+    --num_eval_token 500
 
+python eval_lm.py \
+    --save_path ../exp_ppl/ \
+    --exp_name toy_ppl_h2o_4_256 \
+    --model_name Qwen/Qwen2-0.5B-Instruct \
+    --cache_config_path conf/kv/h2o_base.yaml \
+    --num_eval_token 500
 """
