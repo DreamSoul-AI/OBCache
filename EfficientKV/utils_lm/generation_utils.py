@@ -82,7 +82,7 @@ class LMGenerator:
             pbar = tqdm(total=gen_config.max_gen_length)
 
         # Pre-filling
-        outputs = self.model(input_ids=input_ids, past_key_values=past_key_values, use_cache=True)
+        outputs = self.model(input_ids=input_ids, past_key_values=past_key_values, use_cache=True, output_attentions=True)
         pred_token_idx = self._decode_next_from_logits(outputs.logits[:, -1, :], gen_config)
         if use_pbar: 
             pbar.update(1)
@@ -91,7 +91,7 @@ class LMGenerator:
         # Decoding
         generated_ids = [pred_token_idx.item()]
         for step in range(gen_config.max_gen_length-1):
-            outputs = self.model(input_ids=pred_token_idx, past_key_values=past_key_values, use_cache=True)
+            outputs = self.model(input_ids=pred_token_idx, past_key_values=past_key_values, use_cache=True, output_attentions=True)
             pred_token_idx = self._decode_next_from_logits(outputs.logits[:, -1, :], gen_config)
             generated_ids.append(pred_token_idx.item())
 
