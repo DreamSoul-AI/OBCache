@@ -1029,7 +1029,7 @@ class SinkCache(Cache):
             # Growing cache
             self.key_cache[layer_idx] = torch.cat([self.key_cache[layer_idx], key_states], dim=-2)
             self.value_cache[layer_idx] = torch.cat([self.value_cache[layer_idx], value_states], dim=-2)
-            if layer_idx == 0: print("Growing cache, current length: ", self.get_seq_length())
+
         else:
             # Shifting cache
             keys_to_keep = self.key_cache[layer_idx][
@@ -1059,7 +1059,6 @@ class SinkCache(Cache):
                 :, :, -self.window_length + self.num_sink_tokens + value_states.shape[-2] :
             ]
             self.value_cache[layer_idx] = torch.cat([sink_values, values_to_keep, value_states], dim=-2)
-            if layer_idx == 0: print("Shifting cache, current length: ", self.get_seq_length())
 
         return self.key_cache[layer_idx], self.value_cache[layer_idx]
     
@@ -2232,7 +2231,6 @@ class H2OCache(Cache):
         self.window_length = window_length
         self.num_heavy_tokens = num_heavy_tokens
         self.cos_sin_rerotation_cache = {}
-        self.cos_sin_rerotation_cache_hh = {}
         self._cos_cache = None
         self._sin_cache = None
         self._seen_tokens = 0  # Used in `generate` to keep tally of how many tokens the cache has seen
@@ -2290,24 +2288,24 @@ class H2OCache(Cache):
     def _get_rerotation_cos_sin_hh(
         self, key_states: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, hh_mask: torch.Tensor
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        if key_states.shape[-2] not in self.cos_sin_rerotation_cache_hh:
-            # Upcast to float32 temporarily for better accuracy
-            cos = cos.to(torch.float32)
-            sin = sin.to(torch.float32) 
 
-            # Compute the cos and sin required for back- and forward-rotating to one position earlier in the sequence
-            original_cos = cos[hh_mask]
-            shifted_cos = cos[:self.num_heavy_tokens]
-            original_sin = sin[hh_mask]
-            shifted_sin = sin[:self.num_heavy_tokens]
-            rerotation_cos = original_cos * shifted_cos + original_sin * shifted_sin
-            rerotation_sin = -original_sin * shifted_cos + original_cos * shifted_sin
+        num_key_value_heads = hh_mask.size(0)
 
-            self.cos_sin_rerotation_cache_hh[key_states.shape[-2]] = (
-                rerotation_cos.to(key_states.dtype).unsqueeze(0),
-                rerotation_sin.to(key_states.dtype).unsqueeze(0),
-            )
-        return self.cos_sin_rerotation_cache_hh[key_states.shape[-2]]
+        cos = cos.to(torch.float32).unsqueeze(0).expand(hh_mask.size(0), -1, -1) # [num_key_value_heads, kv_len, head_dim]
+        sin = sin.to(torch.float32).unsqueeze(0).expand(hh_mask.size(0), -1, -1) # [num_key_value_heads, kv_len, head_dim]
+
+        # Compute the cos and sin required for back- and forward-rotating to the initial num_heavy_tokens positions
+        original_cos = cos[hh_mask].view(num_key_value_heads, self.num_heavy_tokens, -1)
+        shifted_cos = cos[:, :self.num_heavy_tokens]
+        original_sin = sin[hh_mask].view(num_key_value_heads, self.num_heavy_tokens, -1)
+        shifted_sin = sin[:, :self.num_heavy_tokens]
+        rerotation_cos = original_cos * shifted_cos + original_sin * shifted_sin
+        rerotation_sin = -original_sin * shifted_cos + original_cos * shifted_sin
+
+        return (
+            rerotation_cos.to(key_states.dtype).unsqueeze(0),
+            rerotation_sin.to(key_states.dtype).unsqueeze(0),
+        )
 
 
     def get_seq_length(self, layer_idx: Optional[int] = 0) -> int:
@@ -2386,7 +2384,6 @@ class H2OCache(Cache):
             self.value_cache[layer_idx] = torch.cat([self.value_cache[layer_idx], value_states], dim=-2)
 
         else:
-            if layer_idx == 0: print("Shifting cache, cache size = ", self.get_seq_length())
             # Shifting cache
             keys_to_keep = self.key_cache[layer_idx][
                 :, :, -self.window_length + self.num_heavy_tokens + key_states.shape[-2] :
@@ -2406,14 +2403,15 @@ class H2OCache(Cache):
             hh_keys = hh_keys.view(hh_keys.shape[0], -1, self.num_heavy_tokens, hh_keys.shape[-1]) # [bsz, num_key_value_heads, num_heavy_tokens, head_dim]
             
 
-            # On RoPE models, we need to recompute the Key rotation as the tokens are shifted NOTE: re-rotation might be inefficient and looks weird
+            # On RoPE models, we need to recompute the Key rotation as the tokens are shifted 
+            # NOTE: re-rotation might be inefficient and looks weird (because RoPE has been conducted in HF models, which we cannot modify)
             if using_rope:
-                # re-rotate recent keys
+                ## re-rotate recent keys
                 rerotation_cos, rerotation_sin = self._get_rerotation_cos_sin(
                     key_states, self._cos_cache[: self.window_length], self._sin_cache[: self.window_length]
                 ) # only needs to compute once during decoding
                 if partial_rotation_size is not None:
-                    keys_to_keep, keys_pass = (
+                    keys_to_keep, keys_pass = ( # RoPE applied to only first `partial_rotation_size` dimensions
                         keys_to_keep[..., :partial_rotation_size],
                         keys_to_keep[..., partial_rotation_size:],
                     )
@@ -2421,12 +2419,20 @@ class H2OCache(Cache):
                 if partial_rotation_size is not None:
                     keys_to_keep = torch.cat((keys_to_keep, keys_pass), dim=-1)
                 
-                #TODO: re-rotate heavy-hitter keys (needs implementation)
-                # rerotation_cos, rerotation_sin = self._get_rerotation_cos_sin_hh(
-                #     key_states, self._cos_cache[: self.window_length], self._sin_cache[: self.window_length], hh_mask
-                # )
-                # hh_keys = self._apply_key_rotary_pos_emb(hh_keys, rerotation_cos, rerotation_sin)
-                
+                ## re-rotate heavy-hitter keys NOTE: re-rotation hh is inefficient because the rotation cannot be cached like the recent keys
+                if hh_mask.size(1) == self.window_length:
+                    rerotation_cos, rerotation_sin = self._get_rerotation_cos_sin_hh(
+                        key_states, self._cos_cache[: self.window_length], self._sin_cache[: self.window_length], hh_mask
+                    )
+                    if partial_rotation_size is not None:
+                        hh_keys, hh_keys_pass = ( # RoPE applied to only first `partial_rotation_size` dimensions
+                            hh_keys[..., :partial_rotation_size],
+                            hh_keys[..., partial_rotation_size:],
+                        )
+                    hh_keys = self._apply_key_rotary_pos_emb(hh_keys, rerotation_cos, rerotation_sin)
+                    if partial_rotation_size is not None:
+                        hh_keys = torch.cat((hh_keys, hh_keys_pass), dim=-1)
+
 
             # Concatenate sink tokens, shifted & rotated tokens (if needed), and new tokens
             self.key_cache[layer_idx] = torch.cat([hh_keys, keys_to_keep, key_states], dim=-2)
@@ -2451,7 +2457,6 @@ class H2OCache(Cache):
         self.key_cache = []
         self.value_cache = []
         self.cos_sin_rerotation_cache = {}
-        self.cos_sin_rerotation_cache_hh = {}
         self._cos_cache = None
         self._sin_cache = None
         self._seen_tokens = 0
