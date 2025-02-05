@@ -33,8 +33,11 @@ See more detailed usage examples in `example_generation.py`.
 - `streaming.py`: use LLMs with KVCache algorithms enabled in real-time (e.g., chat-bot); not implemented yet
 
 
-### TODOs
+## TODOs
+todo list
 
+- [x] verify Sink and H2O functionalities 
+- [] H2O and Sink Cache implementation needs key re-rotation, which might be a concern...
 - [] complete evaluation scripts (more benchmarks, more tasks and models...)
 - [] reproduce H2O and Sink results
 - [] implement CaM cache, reproduce its results
