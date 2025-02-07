@@ -917,7 +917,7 @@ class SinkCache(Cache):
         self.value_cache: List[torch.Tensor] = []
         self.window_length = window_length
         self.num_sink_tokens = num_sink_tokens
-        self.cos_sin_rerotation_cache = {}
+        self.cos_sin_rerotation_cache = {} # this is to store reration cos/sin; key is the new_token_length, i.e., num_tokens_to_evict (typically 1 in a single generation loop)
         self._cos_cache = None
         self._sin_cache = None
         self._seen_tokens = 0  # Used in `generate` to keep tally of how many tokens the cache has seen
@@ -943,12 +943,13 @@ class SinkCache(Cache):
             sin = sin.to(torch.float32)
 
             # Compute the cos and sin required for back- and forward-rotating to one position earlier in the sequence
+            # rerotation from original to shifted positions
             original_cos = cos[self.num_sink_tokens + key_states.shape[-2] :]
             shifted_cos = cos[self.num_sink_tokens : -key_states.shape[-2]]
             original_sin = sin[self.num_sink_tokens + key_states.shape[-2] :]
             shifted_sin = sin[self.num_sink_tokens : -key_states.shape[-2]]
-            rerotation_cos = original_cos * shifted_cos + original_sin * shifted_sin
-            rerotation_sin = -original_sin * shifted_cos + original_cos * shifted_sin
+            rerotation_cos = original_cos * shifted_cos + original_sin * shifted_sin # cos(S-O) = cosOcosS + sinOsinS
+            rerotation_sin = -original_sin * shifted_cos + original_cos * shifted_sin # sin(S-O) = sinScosO - cosSsinO
 
             self.cos_sin_rerotation_cache[key_states.shape[-2]] = (
                 rerotation_cos.to(key_states.dtype).unsqueeze(0),
