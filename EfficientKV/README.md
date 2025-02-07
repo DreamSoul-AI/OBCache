@@ -34,10 +34,9 @@ See more detailed usage examples in `example_generation.py`.
 
 
 ## TODOs
-todo list
 
 - [x] verify Sink and H2O functionalities 
-- [] H2O and Sink Cache implementation needs key re-rotation, which might be a concern...
+- [x] H2O and Sink Cache implementation needs key re-rotation, which might be a concern (Sink uses rerotation cached; H2O cannot when num_coming > 1)
 - [] complete evaluation scripts (more benchmarks, more tasks and models...)
 - [] reproduce H2O and Sink results
 - [] implement CaM cache, reproduce its results

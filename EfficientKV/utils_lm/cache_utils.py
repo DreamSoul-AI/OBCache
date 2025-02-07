@@ -2231,7 +2231,8 @@ class H2OCache(Cache):
         self.value_cache: List[torch.Tensor] = []
         self.window_length = window_length
         self.num_heavy_tokens = num_heavy_tokens
-        self.cos_sin_rerotation_cache = {}
+        self.cos_sin_rerotation_cache = {}  # this is the same as the sink-cache for rerotating recent keys
+        self.cos_sin_rerotation_cache_hh = {} # as an extension of sink-cache, this stores rerotation cos/sin for heavy hitter keys
         self._cos_cache = None
         self._sin_cache = None
         self._seen_tokens = 0  # Used in `generate` to keep tally of how many tokens the cache has seen
@@ -2267,12 +2268,12 @@ class H2OCache(Cache):
     def _get_rerotation_cos_sin(
         self, key_states: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        if key_states.shape[-2] not in self.cos_sin_rerotation_cache:
+        if key_states.shape[-2] not in self.cos_sin_rerotation_cache: # here, key_states.shape[-2] is exactly the number of tokens to evict
             # Upcast to float32 temporarily for better accuracy
             cos = cos.to(torch.float32)
             sin = sin.to(torch.float32)
 
-            # Compute the cos and sin required for back- and forward-rotating to one position earlier in the sequence
+            # Compute the cos and sin required for back- and forward-rotating to `num_coming` position earlier in the sequence
             original_cos = cos[self.num_heavy_tokens + key_states.shape[-2] :]
             shifted_cos = cos[self.num_heavy_tokens : -key_states.shape[-2]]
             original_sin = sin[self.num_heavy_tokens + key_states.shape[-2] :]
@@ -2289,26 +2290,54 @@ class H2OCache(Cache):
     def _get_rerotation_cos_sin_hh(
         self, key_states: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, hh_mask: torch.Tensor
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-
+        """
+        Args: 
+            key_states: [..., num_coming, head_dim]
+            cos/sin: [max_length, head_dim]
+            hh_mask: [num_key_value_heads, num_heavy_tokens + num_coming]
+        """
+        #TODO: only support num_coming = 1, for num_coming > 1, it is much more complicated
+        
         num_key_value_heads = hh_mask.size(0)
+        if key_states.shape[-2] not in self.cos_sin_rerotation_cache_hh:
+            # Upcast to float32 temporarily for better accuracy
+            cos = cos.to(torch.float32)
+            sin = sin.to(torch.float32)
 
-        cos = cos.to(torch.float32).unsqueeze(0).expand(hh_mask.size(0), -1, -1) # [num_key_value_heads, kv_len, head_dim]
-        sin = sin.to(torch.float32).unsqueeze(0).expand(hh_mask.size(0), -1, -1) # [num_key_value_heads, kv_len, head_dim]
+            # Compute the cos and sin required for back- and forward-rotating to `num_coming` position earlier in the sequence
+            original_cos = cos[key_states.shape[-2] : self.num_heavy_tokens + key_states.shape[-2]]
+            shifted_cos = cos[: self.num_heavy_tokens]
+            original_sin = sin[key_states.shape[-2] : self.num_heavy_tokens + key_states.shape[-2]]
+            shifted_sin = sin[: self.num_heavy_tokens]
+            rerotation_cos = original_cos * shifted_cos + original_sin * shifted_sin
+            rerotation_sin = -original_sin * shifted_cos + original_cos * shifted_sin
 
-        # Compute the cos and sin required for back- and forward-rotating to the initial num_heavy_tokens positions
-        original_cos = cos[hh_mask].view(num_key_value_heads, self.num_heavy_tokens, -1)
-        shifted_cos = cos[:, :self.num_heavy_tokens]
-        original_sin = sin[hh_mask].view(num_key_value_heads, self.num_heavy_tokens, -1)
-        shifted_sin = sin[:, :self.num_heavy_tokens]
-        rerotation_cos = original_cos * shifted_cos + original_sin * shifted_sin
-        rerotation_sin = -original_sin * shifted_cos + original_cos * shifted_sin
+            # used for batch (multi-head) rerotation
+            fakererotation_cos = shifted_cos * shifted_cos + shifted_sin * shifted_sin
+            fakererotation_sin = -shifted_sin * shifted_cos + shifted_cos * shifted_sin
+            
+            self.cos_sin_rerotation_cache_hh[key_states.shape[-2]] = (
+                rerotation_cos.to(key_states.dtype).unsqueeze(0).expand(num_key_value_heads, -1, -1).unsqueeze(0),
+                rerotation_sin.to(key_states.dtype).unsqueeze(0).expand(num_key_value_heads, -1, -1).unsqueeze(0),
+                fakererotation_cos.to(key_states.dtype).unsqueeze(0).expand(num_key_value_heads, -1, -1).unsqueeze(0),
+                fakererotation_sin.to(key_states.dtype).unsqueeze(0).expand(num_key_value_heads, -1, -1).unsqueeze(0),
+            ) # [1, num_key_value_heads, num_heavy_tokens, head_dim]
+        
+        # retrieve cached cos/sin for the given num_coming tokens
+        rerotation_cos, rerotation_sin, fakererotation_cos, fakererotation_sin = self.cos_sin_rerotation_cache_hh[key_states.shape[-2]]
 
-        return (
-            rerotation_cos.to(key_states.dtype).unsqueeze(0),
-            rerotation_sin.to(key_states.dtype).unsqueeze(0),
-        )
+        # apply rotation to tokens after the evicted token
+        # apply fakerotation to other tokens
+        evicted_pos = (~hh_mask).nonzero(as_tuple=True)[1] # [num_key_value_heads]
+        range_idx = torch.arange(self.num_heavy_tokens, device=hh_mask.device).unsqueeze(0)
+        pos_to_rerotate = range_idx > (evicted_pos-1).unsqueeze(1) # # [num_key_value_heads, num_heavy_tokens]
 
+        rerotation_cos_hh = torch.where(pos_to_rerotate.unsqueeze(0).unsqueeze(-1), rerotation_cos, fakererotation_cos)
+        rerotation_sin_hh = torch.where(pos_to_rerotate.unsqueeze(0).unsqueeze(-1), rerotation_sin, fakererotation_sin)
+        
+        return rerotation_cos_hh, rerotation_sin_hh
 
+        
     def get_seq_length(self, layer_idx: Optional[int] = 0) -> int:
         """Returns the sequence length of the cached states. A layer index can be optionally passed."""
         # TODO: deprecate this function in favor of `cache_position`
@@ -2388,29 +2417,34 @@ class H2OCache(Cache):
             # Shifting cache
             keys_to_keep = self.key_cache[layer_idx][
                 :, :, -self.window_length + self.num_heavy_tokens + key_states.shape[-2] :
-            ] # [bsz, num_key_value_heads, num_recent_tokens, head_dim]            
+            ] # [bsz, num_key_value_heads, num_recent_tokens, head_dim] 
+            
+            keys_to_select = self.key_cache[layer_idx][
+                :, :, : self.num_heavy_tokens + key_states.shape[-2]
+            ] # [bsz, num_key_value_heads, num_heavy_tokens + num_coming, head_dim]          
             
             # Select heavy hitter tokens
-            score = self.attn_score[layer_idx][
-                :, : - self.window_length + self.num_heavy_tokens + key_states.shape[-2]
-            ]
-            _, keep_topk_idx = torch.topk(score, self.num_heavy_tokens, dim=-1)
-            keep_topk_idx = keep_topk_idx.sort().values
-
-            hh_mask = torch.zeros(self.attn_score[layer_idx].shape, dtype=torch.bool).to(key_states.device)
-            hh_mask = hh_mask.scatter(-1, keep_topk_idx, 1) # [num_key_value_heads, kv_len]
-
-            hh_keys = self.key_cache[layer_idx][:, hh_mask]
-            hh_keys = hh_keys.view(hh_keys.shape[0], -1, self.num_heavy_tokens, hh_keys.shape[-1]) # [bsz, num_key_value_heads, num_heavy_tokens, head_dim]
+            score_to_select = self.attn_score[layer_idx][
+                :, : self.num_heavy_tokens + key_states.shape[-2]
+            ] # [num_key_value_heads, num_heavy_tokens + num_coming]
             
+            _, keep_topk_idx = torch.topk(score_to_select, self.num_heavy_tokens, dim=-1)
+            keep_topk_idx = keep_topk_idx.sort().values
+            hh_mask = torch.zeros(score_to_select.shape, dtype=torch.bool).to(key_states.device).scatter(
+                -1, keep_topk_idx, 1
+            ) # [num_key_value_heads, num_heavy_tokens + num_coming]
+            
+            hh_keys = keys_to_select[:, hh_mask]
+            hh_keys = hh_keys.view(hh_keys.shape[0], -1, self.num_heavy_tokens, hh_keys.shape[-1]) # [bsz, num_key_value_heads, num_heavy_tokens, head_dim]
+
 
             # On RoPE models, we need to recompute the Key rotation as the tokens are shifted 
             # NOTE: re-rotation might be inefficient and looks weird (because RoPE has been conducted in HF models, which we cannot modify)
-            if using_rope:
+            if using_rope and self.get_seq_length() >= self.window_length:
                 ## re-rotate recent keys
                 rerotation_cos, rerotation_sin = self._get_rerotation_cos_sin(
                     key_states, self._cos_cache[: self.window_length], self._sin_cache[: self.window_length]
-                ) # only needs to compute once during decoding
+                )
                 if partial_rotation_size is not None:
                     keys_to_keep, keys_pass = ( # RoPE applied to only first `partial_rotation_size` dimensions
                         keys_to_keep[..., :partial_rotation_size],
@@ -2420,34 +2454,34 @@ class H2OCache(Cache):
                 if partial_rotation_size is not None:
                     keys_to_keep = torch.cat((keys_to_keep, keys_pass), dim=-1)
                 
-                ## re-rotate heavy-hitter keys NOTE: re-rotation hh is inefficient because the rotation cannot be cached like the recent keys
-                if hh_mask.size(1) == self.window_length:
-                    rerotation_cos, rerotation_sin = self._get_rerotation_cos_sin_hh(
-                        key_states, self._cos_cache[: self.window_length], self._sin_cache[: self.window_length], hh_mask
+                ## re-rotate heavy-hitter keys (implemented in a similar way as above NOTE: but cannot support num_coming > 1)
+                rerotation_cos_hh, rerotation_sin_hh = self._get_rerotation_cos_sin_hh(
+                    key_states, self._cos_cache[: self.window_length], self._sin_cache[: self.window_length], hh_mask
+                )
+                if partial_rotation_size is not None:
+                    hh_keys, hh_keys_pass = ( # RoPE applied to only first `partial_rotation_size` dimensions
+                        hh_keys[..., :partial_rotation_size],
+                        hh_keys[..., partial_rotation_size:],
                     )
-                    if partial_rotation_size is not None:
-                        hh_keys, hh_keys_pass = ( # RoPE applied to only first `partial_rotation_size` dimensions
-                            hh_keys[..., :partial_rotation_size],
-                            hh_keys[..., partial_rotation_size:],
-                        )
-                    hh_keys = self._apply_key_rotary_pos_emb(hh_keys, rerotation_cos, rerotation_sin)
-                    if partial_rotation_size is not None:
-                        hh_keys = torch.cat((hh_keys, hh_keys_pass), dim=-1)
-
+                hh_keys = self._apply_key_rotary_pos_emb(hh_keys, rerotation_cos_hh, rerotation_sin_hh)
+                if partial_rotation_size is not None:
+                    hh_keys = torch.cat((hh_keys, hh_keys_pass), dim=-1)
 
             # Concatenate sink tokens, shifted & rotated tokens (if needed), and new tokens
             self.key_cache[layer_idx] = torch.cat([hh_keys, keys_to_keep, key_states], dim=-2)
 
-            hh_values = self.value_cache[layer_idx][:, hh_mask]
-            hh_values = hh_values.view(hh_values.shape[0], -1, self.num_heavy_tokens, hh_values.shape[-1]) # [bsz, num_key_value_heads, num_heavy_tokens, head_dim]
-            values_to_keep = self.value_cache[layer_idx][
-                :, :, -self.window_length + self.num_heavy_tokens + value_states.shape[-2] :
-            ]
+            # Same for values
+            values_to_keep = self.value_cache[layer_idx][:, :, -self.window_length + self.num_heavy_tokens + value_states.shape[-2] :]
+            values_to_select = self.value_cache[layer_idx][:, :, : self.num_heavy_tokens + key_states.shape[-2]]
+            hh_values = values_to_select[:, hh_mask]
+            hh_values = hh_values.view(hh_values.shape[0], -1, self.num_heavy_tokens, hh_values.shape[-1])
+
             self.value_cache[layer_idx] = torch.cat([hh_values, values_to_keep, value_states], dim=-2)
 
             # Prune attn_score for evicted tokens
             score_to_keep = self.attn_score[layer_idx][:, -self.window_length + self.num_heavy_tokens + key_states.shape[-2]:]
-            hh_score = self.attn_score[layer_idx][hh_mask]
+            score_to_select = self.attn_score[layer_idx][:, : self.num_heavy_tokens + key_states.shape[-2]]
+            hh_score = score_to_select[hh_mask]
             hh_score = hh_score.view(-1, self.num_heavy_tokens)
             self.attn_score[layer_idx] = torch.cat([hh_score, score_to_keep], dim=-1)
 
@@ -2458,6 +2492,7 @@ class H2OCache(Cache):
         self.key_cache = []
         self.value_cache = []
         self.cos_sin_rerotation_cache = {}
+        self.cos_sin_rerotation_cache_hh = {}
         self._cos_cache = None
         self._sin_cache = None
         self._seen_tokens = 0
