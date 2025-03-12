@@ -31,6 +31,7 @@ def run():
     seed_everything(args.seed)
 
     model, tokenizer, past_key_values = load_models(args.model_name, args.cache_config_path)
+    replace_attn_fwd(model, args.model_name)
     print("model and tokenizer loaded")
     model.eval()
     model = model.to(args.device)
@@ -56,14 +57,14 @@ if __name__ == "__main__":
 python eval_lm.py \
     --save_path ../exp_ppl/ \
     --exp_name toy_ppl_sink_4_256 \
-    --model_name Qwen/Qwen2-0.5B-Instruct \
+    --model_name qwen2 \
     --cache_config_path conf/kv/sink_base.yaml \
     --num_eval_token 500
 
 python eval_lm.py \
     --save_path ../exp_ppl/ \
-    --exp_name toy_ppl_h2o_4_256 \
-    --model_name Qwen/Qwen2-0.5B-Instruct \
+    --exp_name toy_ppl_h2o_4_256__test \
+    --model_name qwen2 \
     --cache_config_path conf/kv/h2o_base.yaml \
     --num_eval_token 500
 """
