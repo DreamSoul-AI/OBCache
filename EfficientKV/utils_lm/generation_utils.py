@@ -73,7 +73,7 @@ class LMGenerator:
                  use_pbar: bool = False):
         """Standard language model decoding given a prompt with cache functionality"""
         
-        input_ids = self._prepare_inputs(prompt).input_ids
+        input_ids = self._prepare_inputs(prompt).input_ids.to(self.model.device)
         bsz, prompt_len = input_ids.size(0), input_ids.size(1)
         if bsz > 1:
             raise ValueError("Batch size > 1 is not supported")

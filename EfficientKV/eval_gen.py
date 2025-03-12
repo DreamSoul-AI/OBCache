@@ -58,7 +58,7 @@ def run():
     model, tokenizer, past_key_values = load_models(args.model_name, args.cache_config_path)
     replace_attn_fwd(model, args.model_name)
     print("model and tokenizer loaded")
-    model.eval()
+    model.half().eval()
     model = model.to(args.device)
     print(f"model moved to {args.device}")
 
@@ -75,11 +75,14 @@ def run():
     for request in requests:
         
         prompt = request['article']
-        messages = [
-            {"role": "system", "content": "You are a helpful assistant."},
-            {"role": "user", "content": prompt}
-        ]   # required step for Qwen2-Instruct
-        text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        if args.model_name == 'qwen2':
+            messages = [
+                {"role": "system", "content": "You are a helpful assistant."},
+                {"role": "user", "content": prompt}
+            ]   # required step for Qwen2-Instruct
+            text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        else:
+            text = prompt
 
         gen_config = LMGenerationConfig(max_gen_length=request['max_tokens'], min_gen_length=12,
                         do_sample=True, temperature=request['temperature'], top_p=request['top_p']) 
