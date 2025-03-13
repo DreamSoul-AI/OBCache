@@ -18,11 +18,11 @@ def parse_args():
     parser.add_argument("--exp_name", type=str, default="", help="Experiment name")
 
     parser.add_argument("--model_name", type=str, default="", help="LLM model name")
-    parser.add_argument("--num_eval_sample", type=int, default=5000, help="Number of prompts to complete")
+    parser.add_argument("--num_eval_sample", type=int, default=1000, help="Number of prompts to complete")
 
     parser.add_argument("--cache_config_path", type=str, default="", help="Path to the cache config file")
     
-    parser.add_argument("--seed", type=int, default=1234, help="random seed for initialization")
+    parser.add_argument("--seed", type=int, default=42, help="random seed for initialization")
     parser.add_argument("--no_cuda", action="store_true", help="Avoid using CUDA when available")
     args = parser.parse_args()
 
@@ -56,13 +56,9 @@ def run():
     seed_everything(args.seed)
 
     model, tokenizer, past_key_values = load_models(args.model_name, args.cache_config_path)
-    replace_attn_fwd(model, args.model_name)
-    print("model and tokenizer loaded")
     model.half().eval()
     model = model.to(args.device)
-    print(f"model moved to {args.device}")
-
-    lm_generator = LMGenerator(model, tokenizer)
+    print(f"model loaded on {args.device}")
 
     requests = prep_data(args.input_path, args.num_eval_sample)
     print("data loaded -- {} samples to evaluate".format(len(requests)))
@@ -84,13 +80,22 @@ def run():
         else:
             text = prompt
 
-        gen_config = LMGenerationConfig(max_gen_length=request['max_tokens'], min_gen_length=12,
-                        do_sample=True, temperature=request['temperature'], top_p=request['top_p']) 
-        
+
         past_key_values.reset() # reset cache for each new prompt
-        outputs = lm_generator.generate(text, gen_config, past_key_values)
-        
-        generated_text = outputs.generated_text[: outputs.generated_text.find(request['stop'][0])]
+        input_ids = tokenizer.encode(text, return_tensors="pt").to(model.device)
+        outputs = model.generate(
+                    input_ids=input_ids, 
+                    past_key_values=past_key_values,
+                    return_dict_in_generate=True,
+                    output_attentions=True,
+                    max_new_tokens=request['max_tokens'], 
+                    do_sample=True, 
+                    temperature=request['temperature'], 
+                    top_k=0, 
+                    top_p=request['top_p']
+                )
+        generated_text = tokenizer.decode(outputs['sequences'].squeeze(0)[input_ids.size(1):])        
+        generated_text = generated_text[: generated_text.find(request['stop'][0])]
 
         scores = metric_func.get_scores(generated_text, request['summary_gt'])[0]
         r1.append(scores['rouge-1']['f'])
@@ -100,7 +105,7 @@ def run():
         results.append({
             "decoded_text": generated_text,
             "gt_text": request['summary_gt'],
-            "input_length": outputs.input_ids.size(1),
+            "input_length": input_ids.size(1),
             "rouge-1": round(scores['rouge-1']['f'], 6),
             "rouge-2": round(scores['rouge-2']['f'], 6),
             "rouge-l": round(scores['rouge-l']['f'], 6)
@@ -108,7 +113,7 @@ def run():
         pbar.update(1)
         pbar.set_description(
             'input_len: {}, rouge-1: {:.6f}, rouge-2: {:.6f}, rouge-l: {:.6f}'.format(
-                outputs.input_ids.size(1), np.mean(r1), np.mean(r2), np.mean(rl))
+                input_ids.size(1), np.mean(r1), np.mean(r2), np.mean(rl))
             )
     pbar.close()
     
@@ -137,8 +142,8 @@ python eval_gen.py \
 python eval_gen.py \
     --input_path ../data/helm/xsum_0shot.jsonl \
     --save_path ../exp_summ/ \
-    --exp_name toy_xsum0shot_h2o_4_256__test \
+    --exp_name toy_xsum0shot_h2o_128_256__test \
     --model_name qwen2 \
     --cache_config_path conf/kv/h2o_base.yaml \
-    --num_eval_sample 5
+    --num_eval_sample 1
 """
