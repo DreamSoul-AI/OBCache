@@ -2,24 +2,32 @@
 
 A unified kv-cache implementation for LLMs based on [HF's cache utilities](https://huggingface.co/docs/transformers/en/kv_cache#generate-with-cache)
 
+## Install Dependencies
+```bash
+pip install transformers==4.47.0
+```
 
 ## Adding KV-Cache Algorithms
-KV-Cache algorithms are implemented based on [Cache](https://github.com/huggingface/transformers/blob/v4.48.2/src/transformers/cache_utils.py#L27). They are put under `utils_lm/cache_utils.py`. HF has provided an extensive list of KV-Cache algorithms implementation. We have additionally implemented [H2OCache](https://arxiv.org/abs/2306.14048). 
+KV-Cache algorithms are implemented based on [Cache](https://github.com/huggingface/transformers/blob/v4.48.2/src/transformers/cache_utils.py#L27). They are put under `utils_lm/cache_utils.py`. HF has provided an extensive list of KV-Cache algorithms implementation. We have re-implemented [SinkCache](https://arxiv.org/abs/2309.17453) and additionally provided [H2OCache](https://arxiv.org/abs/2306.14048).
 
-Below is an example LLM decoding process with [SinkCache](https://github.com/huggingface/transformers/blob/v4.48.2/src/transformers/cache_utils.py#L882) enabled: 
+
+Below is an example LLM decoding process with `H2OCache` enabled: 
 
 ```python
 from transformers import AutoTokenizer, AutoModelForCausalLM
-from cache_utils import SinkCache
+from utils_lm.cache_utils import SinkCache, H2OCache
 
 model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen2-0.5B-Instruct")
 tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen2-0.5B-Instruct")
+past_key_values = H2OCache(model, window_length=64, num_heavy_tokens=4)
 
-lm_generator = LMGenerator(model, tokenizer)
-gen_config = LMGenerationConfig(max_gen_length=50, do_sample=True, temperature=0.7)
-
-past_key_values = SinkCache(window_length=256, num_sink_tokens=4)
-outputs = lm_generator.generate("My name is Qwen2", gen_config, past_key_values)
+prompt = "Give me a short introduction to large language model."
+input_ids = tokenizer.encode(prompt, return_tensors="pt")
+outputs = model.generate(input_ids=input_ids, past_key_values=past_key_values,
+    return_dict_in_generate=True, output_attentions=True,
+    max_new_tokens=64, min_new_tokens=32, do_sample=True, temperature=0.7, top_k=20, top_p=0.8
+)
+generated_text = tokenizer.decode(outputs['sequences'].squeeze(0)[input_ids.size(1):])
 ```
 
 See more detailed usage examples in `example_generation.py`. 
@@ -35,9 +43,7 @@ See more detailed usage examples in `example_generation.py`.
 
 ## TODOs
 
-- [x] verify Sink and H2O functionalities 
-- [x] H2O and Sink Cache implementation needs key re-rotation, which might be a concern (Sink uses rerotation cached; H2O cannot when num_coming > 1)
-- [] complete evaluation scripts (more benchmarks, more tasks and models...)
-- [] reproduce H2O and Sink results
+- augment evaluation scripts (more benchmarks with streamlined scripts)
+- [x] reproduce H2O and Sink results
 - [] implement CaM cache, reproduce its results
 - [] brainstorm new ideas for cache merging
