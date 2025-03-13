@@ -6,7 +6,7 @@ import numpy as np
 
 from transformers import AutoTokenizer, AutoModelForCausalLM
 
-from attention import *
+from streaming_attention import *
 from utils_lm.cache_utils import *
 
 
@@ -16,18 +16,22 @@ cache_maps = {
 }
 
 model_path_maps = {
-    "llama": "m../../../../Models/Llama-2-7b-chat-hf",
+    "llama": "../../../../Models/Llama-2-7b-chat-hf",
     "qwen2": "../../../../Models/Qwen2-0.5B-Instruct",
 }
 
 
 def load_models(model_name, 
-                cache_config_path):
+                cache_config_path,
+                streaming=False):
 
     # load model
     model = AutoModelForCausalLM.from_pretrained(model_path_maps[model_name])
     tokenizer = AutoTokenizer.from_pretrained(model_path_maps[model_name])
-    replace_attn_fwd(model, model_name)
+    
+    if streaming:
+        replace_attn_fwd(model, model_name)
+        print("Position Rolling Enabeled for Streaming Attention")
 
     # init cache algorithm
     cache_config = read_yaml(cache_config_path)

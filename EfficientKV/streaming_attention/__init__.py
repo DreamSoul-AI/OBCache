@@ -1,5 +1,6 @@
 """
-This module is used to modify Positional Embedding orders in Huggingface's attention implementations.
+This module is used to rolling Positional Embedding orders in Huggingface's attention implementations.
+This is useful in streaming to extend infinite context generation
 """
 
 from .llama_attention import llama_attention_forward, qwen2_attention_forward

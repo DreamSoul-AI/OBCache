@@ -114,10 +114,12 @@ def qwen2_attention_forward(
             position_ids -= q_len # query position is [budget-q_len, ..., budget-1]
         cos, sin = self.rotary_emb(value_states, position_ids)
         query_states = apply_rotary_pos_emb_single(query_states, cos, sin)
+        # key_states = apply_rotary_pos_emb_single(key_states, cos, sin)
 
         if past_key_value is not None:
             cache_kwargs = {"sin": sin, "cos": cos, "cache_position": cache_position}  # Specific to RoPE models
             key_states, value_states = past_key_value.update(key_states, value_states, self.layer_idx, cache_kwargs)
+
 
         # key position is shifted [0, ..., budget-1]
         shifted_position_ids = torch.arange(past_key_value.get_seq_length(), device=position_ids.device).unsqueeze(0)
