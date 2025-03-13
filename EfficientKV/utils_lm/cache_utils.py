@@ -11,8 +11,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import torch
 
-from transformers import Cache
+from transformers.cache_utils import Cache
 
+from transformers.models.llama.modeling_llama import repeat_kv
 
 
 class SinkCache(Cache):
@@ -110,6 +111,16 @@ class SinkCache(Cache):
         # [bsz, num_heads, seq_len, head_dim]
         if len(self.key_cache) <= layer_idx:
             ## Empty cache
+            if num_coming > self.window_length: # prefilling eviction
+                key_states = torch.cat([
+                    key_states[:, :, : self.num_sink_tokens],
+                    key_states[:, :, -self.window_length + self.num_sink_tokens :]
+                ])
+                value_states = torch.cat([
+                    value_states[:, :, : self.num_sink_tokens],
+                    value_states[:, :, -self.window_length + self.num_sink_tokens :]
+                ])
+
             self.key_cache.append(key_states)
             self.value_cache.append(value_states)
 
@@ -138,6 +149,9 @@ class SinkCache(Cache):
     
 
     def reset(self):
+        del self.key_cache
+        del self.value_cache
+        
         self.key_cache = []
         self.value_cache = []
         self._seen_tokens = 0
@@ -234,6 +248,12 @@ class H2OCache(Cache):
                 self.window_length = int(num_coming * self.window_ratio)
                 self.num_heavy_tokens = int(num_coming * self.heavy_ratio)
 
+            if num_coming > self.window_length: # prefilling eviction
+                # NOTE: need to perform prefilling eviction here
+                # however, since hf's Cache.update() is called before attention computation
+                # we simply evict tokens in the next step
+                pass
+
             self.key_cache.append(key_states)
             self.value_cache.append(value_states)
 
@@ -291,6 +311,10 @@ class H2OCache(Cache):
     
 
     def reset(self):
+        del self.key_cache
+        del self.value_cache
+        del self.attn_score
+
         self.key_cache = []
         self.value_cache = []
         self._seen_tokens = 0
@@ -300,7 +324,7 @@ class H2OCache(Cache):
 
 def accumulate_attn_forward_hook(module, args, kwargs, outputs):
     
-    past_key_value = kwargs.get("past_key_value")     # past_key_values: H2OCache()
+    past_key_value = kwargs.get("past_key_value")         # past_key_values: H2OCache()
     attn_output, attn_weights, _ = outputs                # attn_weights: [bsz, num_heads, q_len, kv_len]
    
     num_new_tokens = attn_weights.shape[2]
