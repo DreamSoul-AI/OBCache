@@ -115,11 +115,11 @@ class SinkCache(Cache):
                 key_states = torch.cat([
                     key_states[:, :, : self.num_sink_tokens],
                     key_states[:, :, -self.window_length + self.num_sink_tokens :]
-                ])
+                ], dim=-2)
                 value_states = torch.cat([
                     value_states[:, :, : self.num_sink_tokens],
                     value_states[:, :, -self.window_length + self.num_sink_tokens :]
-                ])
+                ], dim=-2)
 
             self.key_cache.append(key_states)
             self.value_cache.append(value_states)
