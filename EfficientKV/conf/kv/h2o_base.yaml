@@ -1,6 +1,6 @@
 cache_type: h2o-cache
 cache_params:
   window_length: 256
-  num_heavy_tokens: 4
+  num_heavy_tokens: 128
   window_ratio: null
   heavy_ratio: null
