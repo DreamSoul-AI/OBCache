@@ -51,7 +51,7 @@ class SinkCache(Cache):
 
     is_sliding = True
 
-    def __init__(self, window_length: int, num_sink_tokens: int) -> None:
+    def __init__(self, window_length: int, num_sink_tokens: int, streaming: bool = False) -> None:
         super().__init__()
         self.key_cache: List[torch.Tensor] = []
         self.value_cache: List[torch.Tensor] = []
@@ -60,7 +60,7 @@ class SinkCache(Cache):
         self.num_sink_tokens = num_sink_tokens
 
         self._seen_tokens = 0  # Used in `generate` to keep tally of how many tokens the cache has seen
-
+        self.streaming = streaming
 
     def get_seq_length(self, layer_idx: Optional[int] = 0) -> int:
         """Returns the sequence length of the cached states. A layer index can be optionally passed."""
@@ -111,16 +111,6 @@ class SinkCache(Cache):
         # [bsz, num_heads, seq_len, head_dim]
         if len(self.key_cache) <= layer_idx:
             ## Empty cache
-            if num_coming > self.window_length: # prefilling eviction
-                key_states = torch.cat([
-                    key_states[:, :, : self.num_sink_tokens],
-                    key_states[:, :, -self.window_length + self.num_sink_tokens :]
-                ], dim=-2)
-                value_states = torch.cat([
-                    value_states[:, :, : self.num_sink_tokens],
-                    value_states[:, :, -self.window_length + self.num_sink_tokens :]
-                ], dim=-2)
-
             self.key_cache.append(key_states)
             self.value_cache.append(value_states)
 
@@ -131,6 +121,8 @@ class SinkCache(Cache):
 
         else:
             ## Shifting cache (decoding eviction)
+            if not self.streaming: 
+                num_coming = 0 # in non-streaming mode, always have seq_len = cache_size + 1
 
             # Concatenate sink tokens, shifted & rotated tokens (if needed), and new tokens
             keys_to_keep = self.key_cache[layer_idx][
@@ -166,7 +158,8 @@ class H2OCache(Cache):
                  window_length: int=1024, 
                  num_heavy_tokens: int=256, 
                  window_ratio: float = None, 
-                 heavy_ratio: float = None) -> None:
+                 heavy_ratio: float = None,
+                 streaming: bool = False) -> None:
         super().__init__()
         self.key_cache: List[torch.Tensor] = []
         self.value_cache: List[torch.Tensor] = []        
@@ -179,6 +172,7 @@ class H2OCache(Cache):
             self.heavy_ratio = heavy_ratio
     
         self._seen_tokens = 0  # Used in `generate` to keep tally of how many tokens the cache has seen
+        self.streaming = streaming
         
         self._register_attn_hooks(model)
         self.attn_score: List[torch.Tensor] = [] # attention score for heavy hitter selection
@@ -248,12 +242,6 @@ class H2OCache(Cache):
                 self.window_length = int(num_coming * self.window_ratio)
                 self.num_heavy_tokens = int(num_coming * self.heavy_ratio)
 
-            if num_coming > self.window_length: # prefilling eviction
-                # NOTE: need to perform prefilling eviction here
-                # however, since hf's Cache.update() is called before attention computation
-                # we simply evict tokens in the next step
-                pass
-
             self.key_cache.append(key_states)
             self.value_cache.append(value_states)
 
@@ -264,23 +252,26 @@ class H2OCache(Cache):
 
         else:
             ## Shifting cache (decoding eviction)
+            if not self.streaming: 
+                num_coming = 0 # in non-streaming mode, always have seq_len = cache_size + 1
+
             self.key_cache[layer_idx], self.value_cache[layer_idx], self.attn_score[layer_idx] = self.hh_eviction(
                 self.key_cache[layer_idx], self.value_cache[layer_idx], self.attn_score[layer_idx], 
-                num_coming, key_states, value_states,
+                num_coming, key_states, value_states
             )
 
         return self.key_cache[layer_idx], self.value_cache[layer_idx]
     
 
-    def hh_eviction(self, key_cache, value_cache, attn_score, num_coming = 0, key_states = None, value_states = None):
+    def hh_eviction(self, key_cache, value_cache, attn_score, num_coming=0, key_states=None, value_states=None):
         keys_to_keep = key_cache[:, :, -self.window_length + self.num_heavy_tokens + num_coming :] 
-        values_to_keep = value_cache[:, :, -self.window_length + self.num_heavy_tokens + num_coming :]  # [bsz, num_heads, num_recent_tokens, head_dim] 
+        values_to_keep = value_cache[:, :, -self.window_length + self.num_heavy_tokens + num_coming :]   # [bsz, num_heads, num_recent_tokens, head_dim] 
         
         # Select heavy hitter tokens
         keys_to_select = key_cache[:, :, : -self.window_length + self.num_heavy_tokens + num_coming] 
         values_to_select = value_cache[:, :, : -self.window_length + self.num_heavy_tokens + num_coming] # [bsz, num_heads, num_hh + num_coming, head_dim]
 
-        score_to_select = attn_score[:, : -self.window_length + self.num_heavy_tokens + num_coming]    # [num_heads, num_hh + num_coming]
+        score_to_select = attn_score[:, : -self.window_length + self.num_heavy_tokens + num_coming]      # [num_heads, num_hh + num_coming]
         _, keep_topk_idx = torch.topk(score_to_select, self.num_heavy_tokens, dim=-1)
         keep_topk_idx = keep_topk_idx.sort().values
         hh_mask = torch.zeros(score_to_select.shape, dtype=torch.bool).to(key_cache.device).scatter(
@@ -293,12 +284,8 @@ class H2OCache(Cache):
                 values_to_select.shape[0], -1, self.num_heavy_tokens, values_to_select.shape[-1])
         
         # Concatenate heavy tokens, shifted & rotated tokens (if needed), and new tokens
-        if num_coming > 0:
-            key_cache = torch.cat([hh_keys, keys_to_keep, key_states], dim=-2)
-            value_cache = torch.cat([hh_values, values_to_keep, value_states], dim=-2)
-        else:
-            key_cache = torch.cat([hh_keys, keys_to_keep], dim=-2)
-            value_cache = torch.cat([hh_values, values_to_keep], dim=-2)
+        key_cache = torch.cat([hh_keys, keys_to_keep, key_states], dim=-2)
+        value_cache = torch.cat([hh_values, values_to_keep, value_states], dim=-2)
 
         # Prune attn_score for evicted tokens
         score_to_keep = attn_score[:, -self.window_length + self.num_heavy_tokens + num_coming :]
@@ -326,7 +313,8 @@ def accumulate_attn_forward_hook(module, args, kwargs, outputs):
     
     past_key_value = kwargs.get("past_key_value")         # past_key_values: H2OCache()
     attn_output, attn_weights, _ = outputs                # attn_weights: [bsz, num_heads, q_len, kv_len]
-   
+    
+    attn_weights = attn_weights.detach().clone()
     num_new_tokens = attn_weights.shape[2]
 
     if len(past_key_value.attn_score) <= module.layer_idx:
@@ -350,6 +338,20 @@ def accumulate_attn_forward_hook(module, args, kwargs, outputs):
         attn_weights[:, :-num_new_tokens] += past_key_value.attn_score[module.layer_idx]
         past_key_value.attn_score[module.layer_idx] = attn_weights
     
+    return
+
+
+def prefilling_attention_prehook(module, args, kwargs):
+    """
+    This hook stores the prefilling attention score in `H2OCache()` before the hf's attention computation.
+    The prefilling attention score is used for h2o eviction during the prefilling stage
+    """
+    past_key_value = kwargs.get("past_key_value")
+    if past_key_value is not None:
+        num_coming = args[0].shape[-2]
+        if past_key_value.get_seq_length() + num_coming > past_key_value.window_length:
+            # evict tokens
+            pass
     return
 
 
