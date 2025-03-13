@@ -26,7 +26,7 @@ def load_models(model_name,
                 streaming=False):
 
     # load model
-    model = AutoModelForCausalLM.from_pretrained(model_path_maps[model_name])
+    model = AutoModelForCausalLM.from_pretrained(model_path_maps[model_name], attn_implementation="eager")
     tokenizer = AutoTokenizer.from_pretrained(model_path_maps[model_name])
     
     if streaming:

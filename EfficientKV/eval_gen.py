@@ -82,13 +82,15 @@ def run():
 
 
         past_key_values.reset() # reset cache for each new prompt
-        input_ids = tokenizer.encode(text, return_tensors="pt").to(model.device)
+        input_ids = tokenizer.encode(text, add_special_tokens=False, return_tensors="pt").to(model.device)
         outputs = model.generate(
                     input_ids=input_ids, 
                     past_key_values=past_key_values,
                     return_dict_in_generate=True,
                     output_attentions=True,
-                    max_new_tokens=request['max_tokens'], 
+                    max_length=request['max_tokens'] + input_ids.size(1), 
+                    num_return_sequences=request['n'],
+                    output_scores=True,
                     do_sample=True, 
                     temperature=request['temperature'], 
                     top_k=0, 
