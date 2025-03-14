@@ -24,7 +24,7 @@ def process_init():
         tokenizer.pad_token = "<|endoftext|>"
     else:
         """
-        FIX: transformers 库中更新了 special tokens 的设置方式，其中取消 bos_token 的设置从 xxx.add_box_token=False 变为了在AutoTokenizer.from_pretrained() 中设置 bos_token=False
+        FIX: `transformers` library updated special token configurations: `bos_token` is now set via `bos_token=False` in AutoTokenizer.from_pretrained(), instead of `xxx.add_bos_token=False`.
         """
         tokenizer = AutoTokenizer.from_pretrained(model_name, add_bos_token=False) 
         # tokenizer.add_bos_token = False
@@ -33,7 +33,7 @@ def process_request(x, seq):
     global tokenizer
 
     """
-    FIX: 库中返回参数更新，从 (context, continuation) 格式的 Tuple 更改为了 Instance，需要通过调用 x.args 才能获取到 (context, continuation)
+    FIX: library's return parameter format has been updated from a Tuple (context, continuation) to an Instance, requiring access via `x.args`.
     """
     ctx, cont = x.args 
     # ctx, cont = x
