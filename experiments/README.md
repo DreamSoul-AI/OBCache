@@ -39,6 +39,7 @@ python eval_lm.py \
 ```
 
 ### TODO
-- [ ] Add more tasks
+- [ ] Need to add cache parameters(such as `window_ratio`, `special_tokens_ratio`, and some other configurations)
+- [ ] Add more benchmarks
 - [ ] Improve file directory reading mechanism
-- [ ] Implement a more streamlined experimental pipeline to prevent errors caused by inconsistent input parameters. (maybe use a bash file)
+- [ ] Implement a more streamlined experimental pipeline to prevent errors caused by inconsistent input parameters. (maybe use some bash scripts)
