@@ -39,7 +39,8 @@ python eval_lm.py \
 ```
 
 ### TODO
-- [ ] Need to add cache parameters(such as `window_ratio`, `special_tokens_ratio`, and some other configurations)
+- [ ] Need to add processing logic for cache parameters (such as `window_ratio`, `special_tokens_ratio`, and other configurations).
+- [ ] Implement a more streamlined experimental pipeline to prevent errors caused by inconsistent input parameters. (maybe use some bash scripts)
+    - [ ] Modify the experiment pipeline by referencing [RPipe](https://github.com/diaoenmao/RPipe/tree/main), using the `make.py` file. (03/15/2025)
 - [ ] Add more benchmarks
 - [ ] Improve file directory reading mechanism
-- [ ] Implement a more streamlined experimental pipeline to prevent errors caused by inconsistent input parameters. (maybe use some bash scripts)
