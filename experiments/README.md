@@ -41,7 +41,7 @@ python make.py \
 bash .data/run_exp.sh
 ```
 
-## Example folder 
+## Example
 An example of `data` folder can be found at `./example_data`.
 ```bash
 example_data/
