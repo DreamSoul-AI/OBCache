@@ -18,6 +18,7 @@ An usage example is provided below.
 - Benchmark: `OpenBookQA`, `PiQA`, `Winogrande`
 
 1. **Generate exp scripts**:
+    
     > Note: If use the param `dry-run`, the `make.py` will only generate the exp script without execution.
 ```bash
 python make.py \
@@ -32,16 +33,18 @@ python make.py \
     --parallel 1 \
     --dry-run
 ```
-    All the bash scripts will be saved in `.data/run_exp.sh`
+    All the command will be saved in `./data/run_exp.sh`
 
 
 2. **Run the exp scripts**:
-    If you didn't use `dry-run` in the previous step, the evaluation was automatically executed on the CPU. To  run the script **separately**, use:
+
+If you didn't use `dry-run` in the previous step, the evaluation was automatically executed on the CPU. To  run the script **separately**, use:
 ```bash
-bash .data/run_exp.sh
+bash ./data/run_exp.sh
 ```
 
 ## Example
+
 An example of `data` folder can be found at `./example_data`.
 ```bash
 example_data/
