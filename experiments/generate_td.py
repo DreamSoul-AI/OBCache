@@ -9,7 +9,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, AutoConfig
 from lm_eval import evaluator
 from tasks.eval_harness import EvalHarnessAdaptor
 from tqdm import tqdm
-
+from urllib.parse import quote
 from utils_lm.cache_utils import H2OCache, SinkCache, DynamicCache #TODO: Need to modify according to the real relative path
 
 class DryRunner:
@@ -39,6 +39,31 @@ class DryRunner:
             'each_correct': [True] * len(batch),
         }
 
+
+def generate_paths(args):
+    # model name
+    def sanitize_model_name(model_name: str) -> str:
+        return quote(model_name.replace('/', '_'), safe='')
+    
+    # task data path
+    task_path = os.path.join(
+        "/data/tasks",
+        f"{args.task_name}_{args.num_fewshot}.jsonl"
+    )
+    
+    # inference result path
+    result_path = os.path.join(
+        "/data/inference_results",
+        f"{args.task_name}_{args.num_fewshot}_"
+        f"{sanitize_model_name(args.model_name)}_{args.cache_type}.jsonl"
+    )
+    
+    for path in [task_path, result_path]:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    
+    return task_path, result_path
+
+
 def load_cache(model, cache_type: str, window_ratio: float, special_ratio: float):
     if cache_type == "h2o":
         heavy_ratio = special_ratio
@@ -56,9 +81,9 @@ def inference_lm_eval(model, tokenizer, cache_type: str, window_ratio:float, spe
         raise ValueError(f"Input file not found: {input_path}")
     
     # Create output directory if needed
-    output_dir = os.path.dirname(output_path)
-    if output_dir:  # Only create if path contains directories
-        os.makedirs(output_dir, exist_ok=True)
+    # output_dir = os.path.dirname(output_path)
+    # if output_dir:  # Only create if path contains directories
+    #     os.makedirs(output_dir, exist_ok=True)
 
     print(f"Processing file: {input_path}")
 
@@ -135,8 +160,8 @@ def inference_lm_eval(model, tokenizer, cache_type: str, window_ratio:float, spe
 def parse_args():
     parser = argparse.ArgumentParser()
 
-    parser.add_argument('--output-path', type=str, required=True, help='Path save an input(inference) data file')
-    parser.add_argument('--result-path', type=str, required=True, help='Directory to save inference result')
+    # parser.add_argument('--output-path', type=str, required=True, help='Path save an input(inference) data file')
+    # parser.add_argument('--result-path', type=str, required=True, help='Directory to save inference result')
 
     parser.add_argument('--task-name', type=str, default="openbookqa", help='Task name')
 
@@ -144,7 +169,7 @@ def parse_args():
     parser.add_argument("--cache-dir", type=str, default='../../checkpoint/', help='local ckpt path') # usually use default value
     parser.add_argument('--cache-type', type=str, default="h2o", help="Choose h2o/sink/dynamic")
 
-    parser.add_argument('--window-ratio', type=float, default=0.1) #TODO: Need to specify the type of special tokens
+    parser.add_argument('--window-ratio', type=float, default=0.2) #TODO: Need to specify the type of special tokens
     parser.add_argument('--special-ratio', type=float, default=0.1) #TODO: Need to specify the type of special tokens
     
     parser.add_argument('--num-fewshot', type=int, default=0)
@@ -158,20 +183,17 @@ if __name__ == '__main__':
     # Make inference data directory 
     os.makedirs(args.output_dir, exist_ok=True)
 
-    # task name: str --> list
-    # task_list = [task.strip() for task in args.datasets.split(',')]
-    
     seq = 1024
     total_batch = 1
     pe = 'fixed'  # positional embedding
 
     """Generate task data"""
-    # for task_name in task_list:
+    # filename = f"{args.task_name}_{args.num_fewshot}.jsonl"
+    # output_file = os.path.join(args.output_dir, filename)
 
-    filename = f"{args.task_name}_{args.num_fewshot}.jsonl"
-    output_file = os.path.join(args.output_dir, filename)
+    task_path, result_path = generate_paths(args)
 
-    t = DryRunner(output_file)
+    t = DryRunner(task_path)
     adaptor = EvalHarnessAdaptor(t, seq, total_batch, shrink=pe != "fixed")
         
     _ = evaluator.simple_evaluate(adaptor, None, [args.task_name], args.num_fewshot)
@@ -192,16 +214,14 @@ if __name__ == '__main__':
     print('---------------------------------------------------------------------------')
     print('Starting inference...')
 
-    inference_lm_eval(model, tokenizer, cache_type="dynamic", window_ratio=args.window_ratio, special_ratio=args.special_ratio,input_path=args.output_path, output_path=args.result_path)
-    print(f'Inference completed! The results are saved in {args.result_path}')
-
-
-"""
-python generate_td.py \
-    --output-dir ./data/tasks \
-    --result-dir ./data/inference_results \
-    --datasets openbookqa,piqa,winogrande \
-    --model-name Qwen/Qwen2-0.5B-Instruct \
-    --cache-type dynamic \
-    --num-fewshot 0
-"""
+    # inference
+    inference_lm_eval(
+        model, 
+        tokenizer, 
+        cache_type=args.cache_type, 
+        window_ratio=args.window_ratio, 
+        special_ratio=args.special_ratio,
+        input_path=task_path, 
+        output_path=result_path)
+    
+    print(f'Inference completed! The results are saved in {result_path}')
