@@ -9,6 +9,7 @@ Code in this folder is designed to implement large-scale experimental pipelines.
 - `/tasks`: useful tools adapted from H2O official repo.
 - `generate_td.py`: a pipeline to process multiple tasks, generate data and load the given model to inference. (All the data generated will be saved in `/data` ) 
 - `eval_lm.py`: evaluate the inference results.
+- `make.py`: a pipeline to generate the bash scripts for the experiments.
 
 ## Usage
 
@@ -16,31 +17,36 @@ An usage example is provided below.
 - Model: `Qwen/Qwen2-0.5B-Instruct`
 - Benchmark: `OpenBookQA`, `PiQA`, `Winogrande`
 
-1. Generate data and inference:
+1. Generate exp scripts:
+> Note: If use the param `dry-run`, the `make.py` will only generate the exp script without execution.
 ```bash
-python generate_td.py \
-    --output-dir ./data/tasks \
-    --result-dir ./data/inference_results \
+python make.py \
     --datasets openbookqa,piqa,winogrande \
     --model-name Qwen/Qwen2-0.5B-Instruct \
-    --cache-type dynamic \
-    --num-fewshot 0
+    --cache-type h2o \
+    --window-ratio 0.2 \
+    --special-ratio 0.1 \
+    --num-fewshot 0 \
+    --eval-output-dir ./data/eval_results \
+    --num-gpus 1 \
+    --parallel 1 \
+    --dry-run
 ```
+All the bash scripts will be saved in `.data/run_exp.sh`
 
-2. Evaluate the inference results:
+2. Run the exp scripts:
+
+If you didn't use `dry-run` in the previous step, the evaluation was automatically executed on the CPU. To run the script **separately**, use:
 ```bash
-python eval_lm.py \
-    --datasets openbookqa,piqa,winogrande \
-    --input-dir ./data/inference_results \
-    --save-dir ./data/results-lm-eval \
-    --model-type qwen \
-    --cache-type dynamic \
-    --num-fewshot 0
+bash .data/run_exp.sh
 ```
 
-### TODO
-- [ ] Need to add processing logic for cache parameters (such as `window_ratio`, `special_tokens_ratio`, and other configurations).
+## Example folder 
+An example `data` folder structure can be seen in `./example_data`
+
+
+## TODO
+- [x] Add processing logic for cache parameters (such as `window_ratio`, `special_ratio`, and other configurations).
 - [ ] Implement a more streamlined experimental pipeline to prevent errors caused by inconsistent input parameters. (maybe use some bash scripts)
-    - [ ] Modify the experiment pipeline by referencing [RPipe](https://github.com/diaoenmao/RPipe/tree/main), using the `make.py` file. (03/15/2025)
+    - [x] Modify the experiment pipeline by referencing [RPipe](https://github.com/diaoenmao/RPipe/tree/main), using the `make.py` file. (03/15/2025)
 - [ ] Add more benchmarks
-- [ ] Improve file directory reading mechanism
