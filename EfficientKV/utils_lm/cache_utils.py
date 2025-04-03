@@ -9,11 +9,12 @@ Newly implemented cache functionality:
 
 from typing import Any, Dict, List, Optional, Tuple
 import torch
+import warnings
 
 from transformers.cache_utils import Cache
 from transformers.models.llama.modeling_llama import repeat_kv
 
-from .utils import register_attn_hooks
+from .utils import *
 
 
 class SinkCache(Cache):
@@ -51,7 +52,7 @@ class SinkCache(Cache):
 
     is_sliding = True
 
-    def __init__(self, window_length: int, num_sink_tokens: int, streaming: bool = False) -> None:
+    def __init__(self, model, window_length: int, num_sink_tokens: int, streaming: bool = False) -> None:
         super().__init__()
         self.key_cache: List[torch.Tensor] = []
         self.value_cache: List[torch.Tensor] = []
@@ -61,8 +62,6 @@ class SinkCache(Cache):
 
         self._seen_tokens = 0  # Used in `generate` to keep tally of how many tokens the cache has seen
         self.streaming = streaming
-
-        self.evict_indices: List[torch.LongTensor] = [] # record the indices of evicted tokens (only when streaming=False)
 
     def get_seq_length(self, layer_idx: Optional[int] = 0) -> int:
         """Returns the sequence length of the cached states. A layer index can be optionally passed."""
@@ -89,6 +88,7 @@ class SinkCache(Cache):
         value_states: torch.Tensor,
         layer_idx: int,
         cache_kwargs: Optional[Dict[str, Any]] = None,
+        return_evicted: bool = False
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
         Updates the cache with the new `key_states` and `value_states` for the layer `layer_idx`.
@@ -102,6 +102,8 @@ class SinkCache(Cache):
                 The index of the layer to cache the states for.
             cache_kwargs (`Dict[str, Any]`, `optional`):
                 Additional arguments for the cache subclass.
+            return_evicted (`bool`, `optional`):
+                Whether to return the evicted values. Only used for CaMCache.
 
         Return:
             A tuple containing the updated key and value states.
@@ -126,40 +128,68 @@ class SinkCache(Cache):
             if not self.streaming: 
                 num_coming = 0 # in non-streaming mode, always have seq_len = cache_size + 1
 
-            # Concatenate sink tokens, shifted & rotated tokens (if needed), and new tokens
-            keys_to_keep = self.key_cache[layer_idx][
-                :, :, -self.window_length + self.num_sink_tokens + num_coming :
-            ]
-            sink_keys = self.key_cache[layer_idx][:, :, : self.num_sink_tokens]
-            num_eviction = self.key_cache[layer_idx].shape[-2] - (keys_to_keep.size(-2) + self.num_sink_tokens)
-            self.key_cache[layer_idx] = torch.cat([sink_keys, keys_to_keep, key_states], dim=-2)
-            
-            values_to_keep = self.value_cache[layer_idx][
-                :, :, -self.window_length + self.num_sink_tokens + num_coming :
-            ]
-            sink_values = self.value_cache[layer_idx][:, :, : self.num_sink_tokens]
-            self.value_cache[layer_idx] = torch.cat([sink_values, values_to_keep, value_states], dim=-2)
+            outputs = self.sink_eviction(self.key_cache, self.value_cache, layer_idx, num_coming, key_states, value_states, return_evicted)
+            self.key_cache[layer_idx] = outputs["new_key_cache"]
+            self.value_cache[layer_idx] = outputs["new_value_cache"]
 
-            # record the indices of evicted tokens
-            evict_idx = torch.arange(self.num_sink_tokens, self.num_sink_tokens+num_eviction).repeat(
-                                     key_states.size(1), 1) # [num_heads, num_eviction]
-            if len(self.evict_indices) <= layer_idx:
-                self.evict_indices.append(evict_idx)
-            else:
-                self.evict_indices[layer_idx] = torch.cat(
-                    [self.evict_indices[layer_idx], evict_idx], dim=-1
-                )
+            if return_evicted:
+                return outputs
 
         return self.key_cache[layer_idx], self.value_cache[layer_idx]
     
 
-    def reset(self):
-        del self.key_cache
-        del self.value_cache
+    def sink_eviction(self,
+                      key_caches,          # key_states of all layers
+                      value_caches,        # value_states of all layers
+                      layer_idx,           # layer index
+                      num_coming=0,        # when tokens come 1 by 1, this is set to 0, otherwise it is the number of new tokens
+                      key_states=None,     # new key states
+                      value_states=None,   # new value states
+                      return_evicted=False # whether to return the evicted values (used for merging algorithms)
+                      ):
         
-        self.key_cache = []
-        self.value_cache = []
-        self.evict_indices = []
+        key_cache = key_caches[layer_idx]
+        value_cache = value_caches[layer_idx]
+
+        # Concatenate sink tokens, shifted & rotated tokens (if needed), and new tokens
+        keys_to_keep = key_cache[:, :, -self.window_length + self.num_sink_tokens + num_coming :]
+        sink_keys = key_cache[:, :, : self.num_sink_tokens]
+        if return_evicted:
+            keys_to_evict = key_cache[:, :, self.num_sink_tokens : -self.window_length + self.num_sink_tokens + num_coming]
+        key_cache = torch.cat([sink_keys, keys_to_keep, key_states], dim=-2)
+
+        values_to_keep = value_cache[:, :, -self.window_length + self.num_sink_tokens + num_coming :]
+        sink_values = value_cache[:, :, : self.num_sink_tokens]
+        if return_evicted:
+            values_to_evict = value_cache[:, :, self.num_sink_tokens : -self.window_length + self.num_sink_tokens + num_coming]
+        value_cache = torch.cat([sink_values, values_to_keep, value_states], dim=-2)
+
+        outputs = {
+            "new_key_cache": key_cache,
+            "new_value_cache": value_cache,
+        }
+        if return_evicted:
+            outputs['evicted_key'] = keys_to_evict
+            outputs['evicted_value'] = values_to_evict
+            if not hasattr(self, "attn_score"):
+                raise ValueError("No AttentionScoreTracker found. Please assign it to the SinkCache object.")
+            
+            if self.attn_score.cur_attn is not None:     # merge_score_fn == "cur"
+                outputs['evicted_score'] = self.attn_score.cur_attn[layer_idx][:, self.num_sink_tokens : -self.window_length + self.num_sink_tokens + num_coming]
+            else:                                        # merge_score_fn == "acc"
+                outputs['evicted_score'] = self.attn_score.acc_attn[layer_idx][:, self.num_sink_tokens : -self.window_length + self.num_sink_tokens + num_coming]
+                self.attn_score.acc_attn[layer_idx] = torch.cat(
+                    [self.attn_score.acc_attn[layer_idx][:, : self.num_sink_tokens],
+                     self.attn_score.acc_attn[layer_idx][:, -self.window_length + self.num_sink_tokens + num_coming :]],
+                    dim=-1
+                )
+
+        return outputs
+
+    def reset(self):
+
+        self.key_cache.clear()
+        self.value_cache.clear()
         self._seen_tokens = 0
 
 
@@ -186,10 +216,11 @@ class H2OCache(Cache):
     
         self._seen_tokens = 0  # Used in `generate` to keep tally of how many tokens the cache has seen
         self.streaming = streaming
-        self.evict_indices: List[torch.LongTensor] = [] # record the indices of evicted tokens, each of shape [num_heads, sum_num_evicted]
         
-        register_attn_hooks(model)
-        self.acc_attn_score: List[torch.Tensor] = [] # accumulative attention score for heavy hitter selection
+        if not attn_hook_registered(model):
+            register_attn_hooks(model)
+        
+        self.attn_score = AttentionScoreTracker(score_fn=["acc"])
 
         
     def get_seq_length(self, layer_idx: Optional[int] = 0) -> int:
@@ -217,6 +248,7 @@ class H2OCache(Cache):
         value_states: torch.Tensor,
         layer_idx: int,
         cache_kwargs: Optional[Dict[str, Any]] = None,
+        return_evicted: bool = False
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
         Updates the cache with the new `key_states` and `value_states` for the layer `layer_idx`.
@@ -230,7 +262,8 @@ class H2OCache(Cache):
                 The index of the layer to cache the states for.
             cache_kwargs (`Dict[str, Any]`, `optional`):
                 Additional arguments for the cache subclass.
-
+            return_evicted (`bool`, `optional`):
+                Whether to return the evicted values. Only used for CaMCache.
         Return:
             A tuple containing the updated key and value states.
         """
@@ -258,18 +291,33 @@ class H2OCache(Cache):
             if not self.streaming: 
                 num_coming = 0 # in non-streaming mode, always have seq_len = cache_size + 1
 
-            self.key_cache[layer_idx], self.value_cache[layer_idx], self.acc_attn_score[layer_idx] = self.hh_eviction(
-                self.key_cache, self.value_cache, self.acc_attn_score, layer_idx, 
-                num_coming, key_states, value_states
+            outputs = self.hh_eviction(
+                self.key_cache, self.value_cache, self.attn_score, layer_idx, num_coming, key_states, value_states, return_evicted
             )
+            self.key_cache[layer_idx] = outputs["new_key_cache"]
+            self.value_cache[layer_idx] = outputs["new_value_cache"]
+            self.attn_score.acc_attn[layer_idx] = outputs["new_acc_attn_score"]
+
+            if return_evicted:
+                return outputs
 
         return self.key_cache[layer_idx], self.value_cache[layer_idx]
     
 
-    def hh_eviction(self, key_caches, value_caches, acc_attn_scores, layer_idx, num_coming=0, key_states=None, value_states=None):
+    def hh_eviction(self, 
+                    key_caches,          # key_states of all layers
+                    value_caches,        # value_states of all layers
+                    attn_score,          # AttentionScoreTracker (accumulative attention scores of all layers)
+                    layer_idx,           # layer index
+                    num_coming=0,        # when tokens come 1 by 1, this is set to 0, otherwise it is the number of new tokens
+                    key_states=None,     # new key states
+                    value_states=None,   # new value states
+                    return_evicted=False # whether to return the evicted values (used for merging algorithms)
+                    ):
+        
         key_cache = key_caches[layer_idx]
         value_cache = value_caches[layer_idx]
-        acc_attn_score = acc_attn_scores[layer_idx]
+        acc_attn_score = attn_score.acc_attn[layer_idx]
 
         keys_to_keep = key_cache[:, :, -self.window_length + self.num_heavy_tokens + num_coming :] 
         values_to_keep = value_cache[:, :, -self.window_length + self.num_heavy_tokens + num_coming :]   # [bsz, num_heads, num_recent_tokens, head_dim] 
@@ -284,16 +332,6 @@ class H2OCache(Cache):
         hh_mask = torch.zeros(score_to_select.shape, dtype=torch.bool).to(key_cache.device).scatter(
             -1, keep_topk_idx, 1
         )
-
-        # record the indices of evicted tokens
-        num_eviction = score_to_select.size(-1) - self.num_heavy_tokens
-        _, evict_idx = (~hh_mask).int().topk(k=num_eviction, dim=-1) # [num_heads, num_eviction]
-        if len(self.evict_indices) <= layer_idx:
-            self.evict_indices.append(evict_idx)
-        else:
-            self.evict_indices[layer_idx] = torch.cat(
-                [self.evict_indices[layer_idx], evict_idx], dim=-1
-            )
 
         hh_keys = keys_to_select[:, hh_mask].view(
                 keys_to_select.shape[0], -1, self.num_heavy_tokens, keys_to_select.shape[-1]) # [bsz, num_heads, num_heavy_tokens, head_dim]
@@ -311,92 +349,161 @@ class H2OCache(Cache):
         hh_score = hh_score.view(-1, self.num_heavy_tokens)
         acc_attn_score = torch.cat([hh_score, score_to_keep], dim=-1)
 
-        return key_cache, value_cache, acc_attn_score
+        outputs = {
+            "new_key_cache": key_cache,
+            "new_value_cache": value_cache,
+            "new_acc_attn_score": acc_attn_score,
+        }
+        if return_evicted:
+            num_evicted = keys_to_select.shape[-2] - self.num_heavy_tokens
+            outputs['evicted_key'] = keys_to_select[:, ~hh_mask].view(keys_to_select.shape[0], -1, num_evicted, keys_to_select.shape[-1])
+            outputs['evicted_value'] = values_to_select[:, ~hh_mask].view(values_to_select.shape[0], -1, num_evicted, values_to_select.shape[-1])
+            
+            if attn_score.cur_attn is not None:     # merge_score_fn == "cur"
+                outputs['evicted_score'] = attn_score.cur_attn[layer_idx][:, : -self.window_length + self.num_heavy_tokens + num_coming][
+                        :, ~hh_mask].view(score_to_select.size(0), -1)       
+            else:                                   # merge_score_fn == "acc"
+                outputs['evicted_score'] = score_to_select[~hh_mask].view(score_to_select.size(0), -1)
+
+        return outputs
     
 
     def reset(self):
-        del self.key_cache
-        del self.value_cache
-        del self.acc_attn_score
 
-        self.key_cache = []
-        self.value_cache = []
+        self.key_cache.clear()
+        self.value_cache.clear()
         self._seen_tokens = 0
-        self.evict_indices = []
 
-        self.acc_attn_score = []
+        self.attn_score.reset()
     
 
+class CaMCache(Cache):
+    VALID_EVICTION = ["sink", "h2o"]
+    def __init__(self, 
+                 model, 
+                 m: int=32, # number of to-be-merged tokens
+                 evict_method: str="sink", 
+                 merge_score_fn: str="cur",
+                 **ekwargs):
+        super().__init__()
+        assert evict_method in self.VALID_EVICTION, f"Eviction algorithm {evict_method} not in {self.VALID_EVICTION}"
 
-
-
-# class CaMCache(Cache):
-#     def __init__(self, evict_method="sink", **ekwargs):
-#         super().__init__()
-
-#         self.m = 32 # number of to-be-merged tokens
-
+        self.m = m
+        self.merge_score_fn = merge_score_fn
+        register_attn_hooks(model)
         
-#         if evict_method == "sink":
-#             self.evict_fn = SinkCache(window_length=, num_sink_tokens=,)
+        if evict_method == "sink":
+            self.attn_score = AttentionScoreTracker(score_fn=[merge_score_fn])
+            self.evict_fn = SinkCache(**ekwargs)
+            self.evict_fn.attn_score = self.attn_score
+            self.recent_tokens = self.evict_fn.window_length - self.evict_fn.num_sink_tokens
 
-#         elif evict_method == "h2o":
-#             self.evict_fn = H2OCache(model, window_length=, num_heavy_tokens=, window_ratio=, heavy_ratio=)
+        elif evict_method == "h2o":
+            self.attn_score = AttentionScoreTracker(score_fn=set(["acc", merge_score_fn]))
+            self.evict_fn = H2OCache(model, **ekwargs)
+            self.evict_fn.attn_score = self.attn_score
+            self.recent_tokens = self.evict_fn.window_length - self.evict_fn.num_heavy_tokens
 
-#         else:
-#             raise ValueError(f"Eviction method {evict_method} not in ['sink', 'h2o']")
-
-#     def merge_fn(self, value_states, attn_score,):
-
-
-#         return value_states
-
+        if self.m > self.recent_tokens:
+            self.m = self.recent_tokens
+            warnings.warn(
+                f"Number of tokens to be merged {self.m} is set larger than the number of recent tokens {self.recent_tokens}. It is reset to {self.recent_tokens}.")
     
-#     def update(
-#         self,
-#         key_states: torch.Tensor,
-#         value_states: torch.Tensor,
-#         layer_idx: int,
-#         cache_kwargs: Optional[Dict[str, Any]] = None,
-#     ) -> Tuple[torch.Tensor, torch.Tensor]:
-#         """
-#         Updates the cache with the new `key_states` and `value_states` for the layer `layer_idx`.
+    @property
+    def merge_score(self):
+        if self.merge_score_fn == "cur":
+            return self.attn_score.cur_attn
+        elif self.merge_score_fn == "acc":
+            return self.attn_score.acc_attn
 
-#         Parameters:
-#             key_states (`torch.Tensor`):
-#                 The new key states to cache. Tensor of shape [bsz, num_heads, seq_len, head_dim]
-#             value_states (`torch.Tensor`):
-#                 The new value states to cache. Tensor of shape [bsz, num_heads, seq_len, head_dim]
-#             layer_idx (`int`):
-#                 The index of the layer to cache the states for.
-#             cache_kwargs (`Dict[str, Any]`, `optional`):
-#                 Additional arguments for the cache subclass.
+    @property
+    def key_cache(self):
+        return self.evict_fn.key_cache
+    
+    @property
+    def value_cache(self):
+        return self.evict_fn.value_cache
+    
+    @property
+    def _seen_tokens(self):
+        return self.evict_fn._seen_tokens
 
-#         Return:
-#             A tuple containing the updated key and value states.
-#         """
+    def get_seq_length(self, layer_idx: Optional[int] = 0) -> int:
+        return self.evict_fn.get_seq_length(layer_idx)
+    
+    def get_max_cache_shape(self) -> Optional[int]:
+        """Returns the maximum sequence length of the cache object, in case of H2OCache it is the window length."""
+        return self.evict_fn.window_length
 
-#         # eviction
-#         key_states, value_states = self.evict_fn.update(key_states, value_states, layer_idx, cache_kwargs)
+    def update(
+        self,
+        key_states: torch.Tensor,
+        value_states: torch.Tensor,
+        layer_idx: int,
+        cache_kwargs: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """
+        Updates the cache with the new `key_states` and `value_states` for the layer `layer_idx`.
 
-#         # merge
-#         if self.evict_fn.evict_indices[layer_idx]: # during decoding
-#             evict_idx = self.evict_fn.evict_indices[layer_idx][-1]
+        Parameters:
+            key_states (`torch.Tensor`):
+                The new key states to cache. Tensor of shape [bsz, num_heads, seq_len, head_dim]
+            value_states (`torch.Tensor`):
+                The new value states to cache. Tensor of shape [bsz, num_heads, seq_len, head_dim]
+            layer_idx (`int`):
+                The index of the layer to cache the states for.
+            cache_kwargs (`Dict[str, Any]`, `optional`):
+                Additional arguments for the cache subclass.
+
+        Return:
+            A tuple containing the updated key and value states.
+        """
+
+        outputs = self.evict_fn.update(key_states, value_states, layer_idx, cache_kwargs, return_evicted=True)
+        
+        if isinstance(outputs, tuple):  # growing/empty cache
+            key_states, value_states = outputs
+        
+        elif isinstance(outputs, dict): # evicting cache
+            key_states = outputs.get('new_key_cache')
+            value_states = outputs.get('new_value_cache')
+            
+            evicted_value = outputs.get('evicted_value')
+            evicted_score = outputs.get('evicted_score')
+
+            merged_value_states = self.merge_fn(value_states, evicted_value, evicted_score, layer_idx)
+            self.evict_fn.value_cache[layer_idx] = merged_value_states
+
+        return self.key_cache[layer_idx], self.value_cache[layer_idx]
 
 
+    def merge_fn(self, value_states, evicted_value, evicted_score, layer_idx):
+        """
+        Args:
+            value_states(tensor): value cache after eviction [bsz, num_heads, kv_len, head_dim]
+            evicted_value(tensor): evicted value states [bsz, num_heads, num_evict, head_dim]
+            evicted_score(tensor): evicted attention scores [num_heads, num_evict]
+            layer_idx(int): layer index
+        """
 
-#     def local_cam_mask(value_states,attn_score,start_budget,recent_budget):
-#         merge_budget = 32
-#         #(1,nhead,k-token-1)
-#         token_index=attn_score.shape[-1] # seq_len
-#         attn_score = attn_score.squeeze(0).squeeze(1)
-#         mean_attn=torch.mean(attn_score[:,token_index-recent_budget+2:token_index+1],dim=-1) # mean of recent tokens
-#         merge_prob=attn_score[:,token_index-recent_budget+1]/mean_attn # A_i / mean of recent tokens (num_heads, )
+        if evicted_value.shape[-2] > 1: # CaM only supports merging from 1 evicted token
+            # evicted_value = evicted_value[:, :, -1:]
+            # evicted_score = evicted_score[:, -1:]
+            # no merging during prefilling eviction
+            return value_states
 
-#         if torch.isnan(merge_prob).any(): merge_prob[torch.isnan(merge_prob)] = 0
-#         if torch.isinf(merge_prob).any(): merge_prob[torch.isnan(merge_prob)] = 1
+        recent_mean = self.merge_score[layer_idx][:, -self.recent_tokens:].mean(dim=-1, keepdim=True)  # [num_heads, 1]
+        merge_prob = evicted_score / recent_mean                                                       # [num_heads, 1]
+        # if layer_idx == 0: (when merge_prob > 0.5, merging should perform better than pure eviction)
+        #     print("merge_prob: ", merge_prob.tolist(), " > 0.5 ? ", (merge_prob>0.5).tolist(), end = " ")
 
-#         merge_mask = torch.bernoulli(merge_prob.clamp(min=0,max=1))
-#         score1 = value_states[:,:,token_index-recent_budget+1,...].clone()*merge_mask.unsqueeze(-1)/merge_budget # M * V_i / m
-#         value_states[:,:,token_index-recent_budget+2:token_index-recent_budget+merge_budget+2,:]+=score1.unsqueeze(2) # add to recent tokens
-#         return value_states
+        M = torch.bernoulli(merge_prob.clamp(min=0, max=1))                                            # [num_heads, 1]
+        merge_value = evicted_value.clone() * M[None, :, :, None] / self.m                             # [bsz, num_heads, 1, head_dim]         
+        value_states[:, :, -self.recent_tokens: -self.recent_tokens + self.m] += merge_value
+        
+        return value_states
+    
+
+    def reset(self):
+        self.evict_fn.reset()
+        self.attn_score.reset()

@@ -25,13 +25,14 @@ messages = [
 text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True) # Required template for Qwen2
 seed_everything(42)
 
-lm_generator = LMGenerator(model, tokenizer)
-gen_config = LMGenerationConfig(max_gen_length=128, min_gen_length=64, # length parameters
-                                do_sample=True, temperature=0.7, top_k=20, top_p=0.8) # default qwen2 generation configs
+# lm_generator = LMGenerator(model, tokenizer)
+# gen_config = LMGenerationConfig(max_gen_length=128, min_gen_length=64, # length parameters
+#                                 do_sample=True, temperature=0.7, top_k=20, top_p=0.8) # default qwen2 generation configs
 
 # past_key_values = DynamicCache() # specify cache type
-# past_key_values = SinkCache(window_length=256, num_sink_tokens=4)
-past_key_values = H2OCache(model, window_length=256, num_heavy_tokens=128) #window_ratio=0.5, heavy_ratio=0.1)
+# past_key_values = SinkCache(window_length=64, num_sink_tokens=4)
+past_key_values = CaMCache(model, m=32, evict_method='sink', merge_score_fn='acc', window_length=64, num_sink_tokens=4)
+# past_key_values = H2OCache(model, window_length=64, num_heavy_tokens=4) #window_ratio=0.5, heavy_ratio=0.1)
 # print(isinstance(past_key_values, Cache))
 # outputs = lm_generator.generate(text, gen_config, past_key_values)
 # print("generated response: \n", outputs.generated_text)
@@ -41,7 +42,7 @@ outputs = model.generate(
     past_key_values=past_key_values,
     return_dict_in_generate=True,
     output_attentions=True,
-    max_new_tokens=128, 
+    max_new_tokens=12, 
     min_new_tokens=12, 
     do_sample=True, 
     temperature=0.7, 

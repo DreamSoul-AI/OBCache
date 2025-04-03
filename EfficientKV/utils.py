@@ -13,6 +13,7 @@ from utils_lm.cache_utils import *
 cache_maps = {
     "sink-cache": SinkCache,
     "h2o-cache": H2OCache,
+    "cam-cache": CaMCache
 }
 
 model_path_maps = {
@@ -37,11 +38,7 @@ def load_models(model_name,
     cache_config = read_yaml(cache_config_path)
     cache_type = cache_config["cache_type"]
     cache_params = cache_config["cache_params"]
-
-    if cache_type == "h2o-cache":
-        past_key_values = cache_maps[cache_type](model, **cache_params)
-    else:
-        past_key_values = cache_maps[cache_type](**cache_params)
+    past_key_values = cache_maps[cache_type](model, **cache_params)
 
     return model, tokenizer, past_key_values
 
