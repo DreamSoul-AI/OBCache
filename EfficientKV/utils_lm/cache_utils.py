@@ -52,13 +52,23 @@ class SinkCache(Cache):
 
     is_sliding = True
 
-    def __init__(self, model, window_length: int, num_sink_tokens: int, streaming: bool = False) -> None:
+    def __init__(self, model, 
+                 window_length: int = 1024, 
+                 num_sink_tokens: int = 4, 
+                 window_ratio: float = None, 
+                 sink_ratio: float = None,
+                 streaming: bool = False) -> None:
         super().__init__()
         self.key_cache: List[torch.Tensor] = []
         self.value_cache: List[torch.Tensor] = []
 
         self.window_length = window_length
         self.num_sink_tokens = num_sink_tokens
+
+        if window_ratio is not None :
+            self.window_ratio = window_ratio
+        if sink_ratio is not None:
+            self.sink_ratio = sink_ratio
 
         self._seen_tokens = 0  # Used in `generate` to keep tally of how many tokens the cache has seen
         self.streaming = streaming
@@ -115,6 +125,11 @@ class SinkCache(Cache):
         # [bsz, num_heads, seq_len, head_dim]
         if len(self.key_cache) <= layer_idx:
             ## Empty cache
+            if hasattr(self, "window_ratio") and hasattr(self, "sink_ratio"):
+                assert self.sink_ratio < self.window_ratio, "Sink ratio should be smaller than window ratio"
+                self.window_length = int(num_coming * self.window_ratio)
+                self.num_sink_tokens = int(num_coming * self.sink_ratio)
+
             self.key_cache.append(key_states)
             self.value_cache.append(value_states)
 
