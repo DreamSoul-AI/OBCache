@@ -184,20 +184,25 @@ class SinkCache(Cache):
             "new_value_cache": value_cache,
         }
         if return_evicted:
-            outputs['evicted_key'] = keys_to_evict
-            outputs['evicted_value'] = values_to_evict
-            if not hasattr(self, "attn_score"):
-                raise ValueError("No AttentionScoreTracker found. Please assign it to the SinkCache object.")
-            
-            if self.attn_score.cur_attn is not None:     # merge_score_fn == "cur"
-                outputs['evicted_score'] = self.attn_score.cur_attn[layer_idx][:, self.num_sink_tokens : -self.window_length + self.num_sink_tokens + num_coming]
-            else:                                        # merge_score_fn == "acc"
-                outputs['evicted_score'] = self.attn_score.acc_attn[layer_idx][:, self.num_sink_tokens : -self.window_length + self.num_sink_tokens + num_coming]
-                self.attn_score.acc_attn[layer_idx] = torch.cat(
-                    [self.attn_score.acc_attn[layer_idx][:, : self.num_sink_tokens],
-                     self.attn_score.acc_attn[layer_idx][:, -self.window_length + self.num_sink_tokens + num_coming :]],
-                    dim=-1
-                )
+            if keys_to_evict.size(-2) == 0: # a special case when cache grows to budget_size
+                outputs['evicted_key'] = None
+                outputs['evicted_value'] = None
+                outputs['evicted_score'] = None
+            else:
+                outputs['evicted_key'] = keys_to_evict
+                outputs['evicted_value'] = values_to_evict
+                if not hasattr(self, "attn_score"):
+                    raise ValueError("No AttentionScoreTracker found. Please assign it to the SinkCache object.")
+                
+                if self.attn_score.cur_attn is not None:     # merge_score_fn == "cur"
+                    outputs['evicted_score'] = self.attn_score.cur_attn[layer_idx][:, self.num_sink_tokens : -self.window_length + self.num_sink_tokens + num_coming]
+                else:                                        # merge_score_fn == "acc"
+                    outputs['evicted_score'] = self.attn_score.acc_attn[layer_idx][:, self.num_sink_tokens : -self.window_length + self.num_sink_tokens + num_coming]
+                    self.attn_score.acc_attn[layer_idx] = torch.cat(
+                        [self.attn_score.acc_attn[layer_idx][:, : self.num_sink_tokens],
+                        self.attn_score.acc_attn[layer_idx][:, -self.window_length + self.num_sink_tokens + num_coming :]],
+                        dim=-1
+                    )
 
         return outputs
 
@@ -349,9 +354,9 @@ class H2OCache(Cache):
         )
 
         hh_keys = keys_to_select[:, hh_mask].view(
-                keys_to_select.shape[0], -1, self.num_heavy_tokens, keys_to_select.shape[-1]) # [bsz, num_heads, num_heavy_tokens, head_dim]
+                keys_to_select.shape[0], keys_to_select.shape[1], self.num_heavy_tokens, keys_to_select.shape[-1]) # [bsz, num_heads, num_heavy_tokens, head_dim]
         hh_values = values_to_select[:, hh_mask].view(
-                values_to_select.shape[0], -1, self.num_heavy_tokens, values_to_select.shape[-1])
+                values_to_select.shape[0], values_to_select.shape[1], self.num_heavy_tokens, values_to_select.shape[-1])
         
         # Concatenate heavy tokens, shifted & rotated tokens (if needed), and new tokens
         key_cache = torch.cat([hh_keys, keys_to_keep, key_states], dim=-2)
@@ -371,14 +376,21 @@ class H2OCache(Cache):
         }
         if return_evicted:
             num_evicted = keys_to_select.shape[-2] - self.num_heavy_tokens
-            outputs['evicted_key'] = keys_to_select[:, ~hh_mask].view(keys_to_select.shape[0], -1, num_evicted, keys_to_select.shape[-1])
-            outputs['evicted_value'] = values_to_select[:, ~hh_mask].view(values_to_select.shape[0], -1, num_evicted, values_to_select.shape[-1])
-            
-            if attn_score.cur_attn is not None:     # merge_score_fn == "cur"
-                outputs['evicted_score'] = attn_score.cur_attn[layer_idx][:, : -self.window_length + self.num_heavy_tokens + num_coming][
-                        :, ~hh_mask].view(score_to_select.size(0), -1)       
-            else:                                   # merge_score_fn == "acc"
-                outputs['evicted_score'] = score_to_select[~hh_mask].view(score_to_select.size(0), -1)
+            if num_evicted == 0: # a special case when cache grows to budget_size
+                outputs['evicted_key'] = None
+                outputs['evicted_value'] = None
+                outputs['evicted_score'] = None
+            else:
+                outputs['evicted_key'] = keys_to_select[:, ~hh_mask].view(
+                    keys_to_select.shape[0], -1, num_evicted, keys_to_select.shape[-1])
+                outputs['evicted_value'] = values_to_select[:, ~hh_mask].view(
+                    values_to_select.shape[0], -1, num_evicted, values_to_select.shape[-1])
+                
+                if attn_score.cur_attn is not None:     # merge_score_fn == "cur"
+                    outputs['evicted_score'] = attn_score.cur_attn[layer_idx][:, : -self.window_length + self.num_heavy_tokens + num_coming][
+                            :, ~hh_mask].view(score_to_select.size(0), -1)       
+                else:                                   # merge_score_fn == "acc"
+                    outputs['evicted_score'] = score_to_select[~hh_mask].view(score_to_select.size(0), -1)
 
         return outputs
     
@@ -409,7 +421,7 @@ class CaMCache(Cache):
         
         if evict_method == "sink":
             self.attn_score = AttentionScoreTracker(score_fn=[merge_score_fn])
-            self.evict_fn = SinkCache(**ekwargs)
+            self.evict_fn = SinkCache(model, **ekwargs)
             self.evict_fn.attn_score = self.attn_score
             self.recent_tokens = self.evict_fn.window_length - self.evict_fn.num_sink_tokens
 
@@ -485,9 +497,9 @@ class CaMCache(Cache):
             
             evicted_value = outputs.get('evicted_value')
             evicted_score = outputs.get('evicted_score')
-
-            merged_value_states = self.merge_fn(value_states, evicted_value, evicted_score, layer_idx)
-            self.evict_fn.value_cache[layer_idx] = merged_value_states
+            if evicted_value is not None:
+                merged_value_states = self.merge_fn(value_states, evicted_value, evicted_score, layer_idx)
+                self.evict_fn.value_cache[layer_idx] = merged_value_states
 
         return self.key_cache[layer_idx], self.value_cache[layer_idx]
 
