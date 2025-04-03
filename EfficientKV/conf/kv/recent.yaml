@@ -1,3 +1,0 @@
-cache_type: sliding-window-cache
-cache_params:
-  sliding_window_size: 256

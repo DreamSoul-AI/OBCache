@@ -1,0 +1,9 @@
+cache_type: cam-cache
+cache_params:
+  m: 32
+  evict_method: sink
+  merge_score_fn: acc # acc 
+  window_length: 256 
+  num_sink_tokens: 4
+  window_ratio: 0.3
+  recent_ratio: 0.15
