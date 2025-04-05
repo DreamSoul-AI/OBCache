@@ -153,7 +153,7 @@ def main():
     # Write each config to YAML
     for combo in controls:
         cfg, control_name = build_config(combo, args)
-        path = os.path.join(config_dir, f"{control_name}.yml")
+        path = os.path.join(config_dir, f"{control_name}.yaml")
         with open(path, 'w') as f:
             yaml.dump(cfg, f, default_flow_style=False)
 
