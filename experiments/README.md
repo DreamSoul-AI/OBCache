@@ -16,6 +16,7 @@ Code in this folder is designed to implement large-scale experimental pipelines.
 An usage example is provided below.
 - Model: `Qwen/Qwen2-0.5B-Instruct`
 - Benchmark: `OpenBookQA`, `PiQA`, `Winogrande`
+- Cache: `h2o`, `sink`, `cam`
 
 1. **Generate exp scripts**:
     
@@ -61,4 +62,5 @@ example_data/
 - [x] Add processing logic for cache parameters (such as `window_ratio`, `special_ratio`, and other configurations).
 - [x] Implement a more streamlined experimental pipeline.
     - [x] Modify the experiment pipeline by referencing [RPipe](https://github.com/diaoenmao/RPipe/tree/main), using the `make.py` file. (03/15/2025)
+- [ ] Do cache setting (e.g. `ratio`) need to be combined with other parameters? 
 - [ ] Add more benchmarks
