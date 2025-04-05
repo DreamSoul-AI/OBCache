@@ -1,0 +1,8 @@
+compression: cam
+dataset: piqa
+eval_path: ./data/eval_results/piqa_0_Qwen_Qwen2-0.5B-Instruct_cam_sink32_eval.json
+evict_method: sink
+merge_tokens: 32
+model: Qwen/Qwen2-0.5B-Instruct
+output_path: ./data/tasks/piqa_0.jsonl
+result_path: ./data/inference_results/piqa_0_Qwen_Qwen2-0.5B-Instruct_cam_sink32.jsonl

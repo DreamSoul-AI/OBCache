@@ -1,0 +1,8 @@
+compression: h2o
+dataset: openbookqa
+eval_path: ./data/eval_results/openbookqa_0_Qwen_Qwen2-0.5B-Instruct_h2o_eval.json
+evict_method: null
+merge_tokens: null
+model: Qwen/Qwen2-0.5B-Instruct
+output_path: ./data/tasks/openbookqa_0.jsonl
+result_path: ./data/inference_results/openbookqa_0_Qwen_Qwen2-0.5B-Instruct_h2o.jsonl
