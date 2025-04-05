@@ -61,6 +61,6 @@ example_data/
 ## TODO
 - [x] Add processing logic for cache parameters (such as `window_ratio`, `special_ratio`, and other configurations).
 - [x] Implement a more streamlined experimental pipeline.
-    - [x] Modify the experiment pipeline by referencing [RPipe](https://github.com/diaoenmao/RPipe/tree/main), using the `make.py` file. (03/15/2025)
-- [ ] Do cache setting (e.g. `ratio`) need to be combined with other parameters? 
+    - [ ] Modify the experiment pipeline by referencing [RPipe](https://github.com/diaoenmao/RPipe/tree/main), using the `make.py` file. (03/15/2025)
+- [ ] Does cache setting (e.g. `ratio`) need to be combined with other parameters? 
 - [ ] Add more benchmarks
