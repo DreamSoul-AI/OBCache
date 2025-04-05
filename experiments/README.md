@@ -18,7 +18,8 @@ An usage example is provided below.
 - Benchmark: `OpenBookQA`, `PiQA`, `Winogrande`
 
 1. **Generate exp scripts**:
-    All the commands will be saved in `./output/script/run.sh`, and cfg files will be saved in `./output/config`.
+    
+All the commands will be saved in `./output/script/run.sh`, and cfg files will be saved in `./output/config`.
     > Note: If use the param `dry-run`, the `make.py` will only generate the exp script without execution.
 
 ```bash
