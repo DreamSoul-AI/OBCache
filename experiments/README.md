@@ -18,30 +18,27 @@ An usage example is provided below.
 - Benchmark: `OpenBookQA`, `PiQA`, `Winogrande`
 
 1. **Generate exp scripts**:
-    
+    All the commands will be saved in `./output/script/run.sh`, and cfg files will be saved in `./output/config`.
     > Note: If use the param `dry-run`, the `make.py` will only generate the exp script without execution.
+
 ```bash
 python make.py \
-    --datasets openbookqa,piqa,winogrande \
-    --model-name Qwen/Qwen2-0.5B-Instruct \
-    --cache-type h2o \
-    --window-ratio 0.2 \
-    --special-ratio 0.1 \
-    --num-fewshot 0 \
-    --eval-output-dir ./data/eval_results \
-    --num-gpus 1 \
-    --parallel 1 \
-    --dry-run
+  --datasets openbookqa,piqa,winogrande \
+  --model-names Qwen/Qwen2-0.5B-Instruct \
+  --cache-type h2o,sink,cam \
+  --evict-methods h2o,sink \
+  --num-merge-tokens 32 \
+  --num-gpus 1 \
+  --parallel 1 \
+  --dry-run
 ```
-
-    All the command will be saved in `./data/run_exp.sh`
 
 
 2. **Run the exp scripts**:
 
 If you didn't use `dry-run` in the previous step, the evaluation was automatically executed on the CPU. To  run the script **separately**, use:
 ```bash
-bash ./data/run_exp.sh
+bash ./output/script/run.sh
 ```
 
 ## Example
@@ -61,6 +58,6 @@ example_data/
 
 ## TODO
 - [x] Add processing logic for cache parameters (such as `window_ratio`, `special_ratio`, and other configurations).
-- [ ] Implement a more streamlined experimental pipeline to prevent errors caused by inconsistent input parameters. (maybe use some bash scripts)
+- [x] Implement a more streamlined experimental pipeline.
     - [x] Modify the experiment pipeline by referencing [RPipe](https://github.com/diaoenmao/RPipe/tree/main), using the `make.py` file. (03/15/2025)
 - [ ] Add more benchmarks

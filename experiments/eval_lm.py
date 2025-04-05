@@ -8,13 +8,15 @@ from tasks.eval_harness import EvalHarnessAdaptor
 def json_to_key(obj):
     return json.dumps(obj)
 
-def save_results(results, output_dir, task_name, model_type, cache_type, window_ratio, special_ratio, format="json"):
+def save_results(results, output_dir, task_name, model_type, cache_type, window_ratio, special_ratio, evict_method, num_merge_tokens, format="json"):
 
     os.makedirs(output_dir, exist_ok=True)
     
     results_with_metadata = {
         "experiment_name": task_name,
         "cache_type": cache_type,
+        "evict_method": evict_method , 
+        "num_merge_tokens": num_merge_tokens,
         "window_ratio": window_ratio,
         "special_ratio": special_ratio,
         "task_name": task_name,
@@ -37,16 +39,18 @@ def save_results(results, output_dir, task_name, model_type, cache_type, window_
 
 def parse_args():
     parser = argparse.ArgumentParser()
-    # Note: datasets, model-type and num-fewshot should be the same as the data generation phase.
+    # Note: datasets, model-type and num-fewshot should be the same as the task data generation phase.
     parser.add_argument('--datasets', type=str, default='openbookqa,piqa,winogrande', help='List of task names')
     parser.add_argument('--input-path', type=str, required=True)
     parser.add_argument('--task-name', type=str, default='openbookqa')
     parser.add_argument('--save-dir', type=str, required=True, help='Directory to save evaluation results')
     parser.add_argument('--model-type', type=str, default='Qwen2-0.5B-Instruct')
-    parser.add_argument('--cache-type', type=str, default='h2o', help='Only used for metadata generation')
+    parser.add_argument('--cache-type', type=str, default='h2o') # only used for experiment metadata generation
     
     parser.add_argument('--window-ratio', type=float, required=True)
     parser.add_argument('--special-ratio', type=float, required=True)
+    parser.add_argument('--evict-method', type=str, default=None, help='Eviction method for CaMCache')
+    parser.add_argument('--num-merge-tokens', type=int, default=32)
     
     parser.add_argument('--num-fewshot', type=int, default=0)
     return parser.parse_args()
@@ -55,9 +59,10 @@ def parse_args():
 if __name__ == '__main__':
     args = parse_args()
 
+    # TODO: add more model configuration here
     if args.model_type == 'Qwen2-0.5B-Instruct':
-        os.environ['MODEL_NAME'] = "Qwen/Qwen2-0.5B-Instruct"
-        model_arch = 'qwen' # only used for metadata generation
+        os.environ['MODEL_NAME'] = "Qwen/Qwen2-0.5B-Instruct" 
+        model_arch = 'qwen' # only be used for metadata generation
     
     seq = 1024
     total_batch = 1
@@ -169,9 +174,11 @@ if __name__ == '__main__':
     save_results(
         results,
         args.save_dir,
-        task_name=args.task_name,
-        model_type=model_arch,
-        cache_type=args.cache_type,
+        task_name = args.task_name,
+        model_type = model_arch,
+        cache_type = args.cache_type,
+        evict_method = args.evict_method, 
+        num_merge_tokens = args.num_merge_tokens,
         window_ratio=args.window_ratio,
         special_ratio=args.special_ratio,
         format="json"

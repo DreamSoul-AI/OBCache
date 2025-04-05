@@ -10,7 +10,7 @@ from lm_eval import evaluator
 from tasks.eval_harness import EvalHarnessAdaptor
 from tqdm import tqdm
 from urllib.parse import quote
-from utils_lm.cache_utils import H2OCache, SinkCache, DynamicCache #TODO: Need to modify according to the real relative path
+from utils_lm.cache_utils import H2OCache, SinkCache, CaMCache #TODO: Need to modify cache path according to the real relative file path
 
 class DryRunner:
     def __init__(self, output_file):
@@ -45,17 +45,18 @@ def generate_paths(args):
     def sanitize_model_name(model_name: str) -> str:
         return quote(model_name.replace('/', '_'), safe='')
     
+    model_name = sanitize_model_name(args.model_name)
     # task data path
     task_path = os.path.join(
-        "/data/tasks",
-        f"{args.task_name}_{args.num_fewshot}.jsonl"
+        "./data/tasks",
+        f"{args.task_name}_{args.num_fewshot}_{model_name}.jsonl"
     )
     
     # inference result path
     result_path = os.path.join(
-        "/data/inference_results",
+        "./data/inference_results",
         f"{args.task_name}_{args.num_fewshot}_"
-        f"{sanitize_model_name(args.model_name)}_{args.cache_type}.jsonl"
+        f"{model_name}_{args.cache_type}.jsonl"
     )
     
     for path in [task_path, result_path]:
@@ -64,26 +65,25 @@ def generate_paths(args):
     return task_path, result_path
 
 
-def load_cache(model, cache_type: str, window_ratio: float, special_ratio: float):
-    if cache_type == "h2o":
-        heavy_ratio = special_ratio
-        past_key_values = H2OCache(model, window_ratio, heavy_ratio)
-    elif cache_type == "sink":
-        past_key_values = SinkCache() #TODO: add cache params
-    elif cache_type == "dynamic":
-        past_key_values = DynamicCache() 
+def load_cache(model, args):
+    if args.cache_type == "h2o":
+        heavy_ratio = args.special_ratio
+        past_key_values = H2OCache(model, args.window_ratio, heavy_ratio)
+    elif args.cache_type == "sink":
+        sink_ratio = args.special_ratio
+        past_key_values = SinkCache(model, args.window_ratio, sink_ratio)
+    elif args.cache_type == "cam": 
+        evict_fn = args.evict_method
+        m = args.num_merge_tokens
+        special_ratio = args.special_ratio
+        past_key_values = CaMCache(model, m, evict_fn, args.window_ratio, special_ratio)
 
     return past_key_values    
 
-def inference_lm_eval(model, tokenizer, cache_type: str, window_ratio:float, special_ratio:float,  input_path: str, output_path: str):
+def inference_lm_eval(model, tokenizer, args, input_path: str, output_path: str):
     # Check if input file exists
     if not os.path.isfile(input_path):
         raise ValueError(f"Input file not found: {input_path}")
-    
-    # Create output directory if needed
-    # output_dir = os.path.dirname(output_path)
-    # if output_dir:  # Only create if path contains directories
-    #     os.makedirs(output_dir, exist_ok=True)
 
     print(f"Processing file: {input_path}")
 
@@ -96,6 +96,8 @@ def inference_lm_eval(model, tokenizer, cache_type: str, window_ratio:float, spe
     #     past_key_values = SinkCache() 
     # elif cache_type == "dynamic":
     #     past_key_values = DynamicCache()
+    
+    # past_key_values = load_cache(model, args)
 
     print(f"Processing file: {input_path}")
 
@@ -116,13 +118,14 @@ def inference_lm_eval(model, tokenizer, cache_type: str, window_ratio:float, spe
                 {"role": "user", "content": prompt}
             ] # required step for Qwen2-Instruct   
             text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)  
-            input_ids = tokenizer(text, add_special_tokens=False, return_tensors='pt').input_ids.t(model.device)
+            input_ids = tokenizer.encode(text, add_special_tokens=False, return_tensors='pt').to(model.device)
             
             # Initialize cache for each request
             # maybe need to change this initialization to a `reset` function
-            past_key_values = load_cache(model, cache_type, window_ratio, special_ratio)               
-            
-            logits = model(input_ids=input_ids, past_key_values=past_key_values, use_cache=True,output_attentions=True).logits.log_softmax(dim=-1)
+            # past_key_values = load_cache(model, cache_type, window_ratio, special_ratio)
+             
+            past_key_values = past_key_values               
+            logits = model(input_ids=input_ids, past_key_values=past_key_values, use_cache=True, return_dict_in_generate=True, output_attentions=True).logits.log_softmax(dim=-1)
             
             values, indices = logits.squeeze(0).topk(dim=-1, k=1)
             tokens = tokenizer.convert_ids_to_tokens(input_ids.squeeze(0))
@@ -150,6 +153,8 @@ def inference_lm_eval(model, tokenizer, cache_type: str, window_ratio:float, spe
                 }
             }
             results.append(result)
+
+            past_key_values.reset() # reset cache
     
     with open(output_path, 'w') as f:
         for result in results:
@@ -160,37 +165,31 @@ def inference_lm_eval(model, tokenizer, cache_type: str, window_ratio:float, spe
 def parse_args():
     parser = argparse.ArgumentParser()
 
-    # parser.add_argument('--output-path', type=str, required=True, help='Path save an input(inference) data file')
-    # parser.add_argument('--result-path', type=str, required=True, help='Directory to save inference result')
-
     parser.add_argument('--task-name', type=str, default="openbookqa", help='Task name')
 
     parser.add_argument('--model-name', type=str, default="")
     parser.add_argument("--cache-dir", type=str, default='../../checkpoint/', help='local ckpt path') # usually use default value
-    parser.add_argument('--cache-type', type=str, default="h2o", help="Choose h2o/sink/dynamic")
+    parser.add_argument('--cache-type', type=str, default="h2o", help="Choose h2o/sink/cam")
 
-    parser.add_argument('--window-ratio', type=float, default=0.2) #TODO: Need to specify the type of special tokens
-    parser.add_argument('--special-ratio', type=float, default=0.1) #TODO: Need to specify the type of special tokens
-    
+    parser.add_argument('--window-ratio', type=float, default=0.2)
+    parser.add_argument('--special-ratio', type=float, default=0.1)
     parser.add_argument('--num-fewshot', type=int, default=0)
+
+    # evict_method and num_merge_tokens are only used for CaMCache
+    parser.add_argument('--evict-method', type=str, default=None)
+    parser.add_argument('--num_merge_tokens', type=int, default=None)
     args = parser.parse_args()
     return args
 
 
 if __name__ == '__main__':
     args = parse_args()
-    
-    # Make inference data directory 
-    os.makedirs(args.output_dir, exist_ok=True)
 
     seq = 1024
     total_batch = 1
-    pe = 'fixed'  # positional embedding
+    pe = 'fixed'
 
     """Generate task data"""
-    # filename = f"{args.task_name}_{args.num_fewshot}.jsonl"
-    # output_file = os.path.join(args.output_dir, filename)
-
     task_path, result_path = generate_paths(args)
 
     t = DryRunner(task_path)
@@ -201,7 +200,6 @@ if __name__ == '__main__':
     print(f'{args.task_name} preparation completed!')
 
     """Inference"""
-    # Prepare model and tokenizer
     model_name = args.model_name
 
     config = AutoConfig.from_pretrained(model_name, cache_dir=args.cache_dir)
@@ -215,12 +213,19 @@ if __name__ == '__main__':
     print('Starting inference...')
 
     # inference
+    # inference_lm_eval(
+    #     model, 
+    #     tokenizer, 
+    #     cache_type=args.cache_type, 
+    #     window_ratio=args.window_ratio, 
+    #     special_ratio=args.special_ratio,
+    #     input_path=task_path, 
+    #     output_path=result_path)
+    past_key_values = load_cache(model, args)
     inference_lm_eval(
         model, 
         tokenizer, 
-        cache_type=args.cache_type, 
-        window_ratio=args.window_ratio, 
-        special_ratio=args.special_ratio,
+        past_key_values,
         input_path=task_path, 
         output_path=result_path)
     
