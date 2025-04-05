@@ -20,7 +20,7 @@ An usage example is provided below.
 1. **Generate exp scripts**:
     
 All the commands will be saved in `./output/script/run.sh`, and cfg files will be saved in `./output/config`.
-    > Note: If use the param `dry-run`, the `make.py` will only generate the exp script without execution.
+> Note: If use the param `dry-run`, the `make.py` will only generate the exp script without execution.
 
 ```bash
 python make.py \
