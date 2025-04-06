@@ -65,7 +65,7 @@ def generate_paths(args):
     return task_path, result_path
 
 
-def load_cache(model, args):
+def load_cache(model, args): # TODO: pre-filling has not been implemented yet, and it may not be implemented using the cache class. Need modifications according to the specific implementation.
     if args.cache_type == "h2o":
         heavy_ratio = args.special_ratio
         past_key_values = H2OCache(model, args.window_ratio, heavy_ratio)
@@ -80,7 +80,7 @@ def load_cache(model, args):
 
     return past_key_values    
 
-def inference_lm_eval(model, tokenizer, args, input_path: str, output_path: str):
+def inference_lm_eval(model, tokenizer, past_key_values, input_path: str, output_path: str):
     # Check if input file exists
     if not os.path.isfile(input_path):
         raise ValueError(f"Input file not found: {input_path}")
@@ -100,6 +100,8 @@ def inference_lm_eval(model, tokenizer, args, input_path: str, output_path: str)
     # past_key_values = load_cache(model, args)
 
     print(f"Processing file: {input_path}")
+
+    pkv = past_key_values
 
     # prepare data
     requests = []
@@ -124,13 +126,13 @@ def inference_lm_eval(model, tokenizer, args, input_path: str, output_path: str)
             # maybe need to change this initialization to a `reset` function
             # past_key_values = load_cache(model, cache_type, window_ratio, special_ratio)
              
-            past_key_values = past_key_values               
+            past_key_values = pkv               
             logits = model(input_ids=input_ids, past_key_values=past_key_values, use_cache=True, return_dict_in_generate=True, output_attentions=True).logits.log_softmax(dim=-1)
             
             values, indices = logits.squeeze(0).topk(dim=-1, k=1)
             tokens = tokenizer.convert_ids_to_tokens(input_ids.squeeze(0))
             gold_indices = input_ids[:, 1:]  # Skip first token
-            logprobs = [None] + torch.gather(logits, -1, gold_indices.unsqueeze(-1)).squeeze(-1).squeez(0).detach().cpu().tolist()
+            logprobs = [None] + torch.gather(logits, -1, gold_indices.unsqueeze(-1)).squeeze(-1).squeeze(0).detach().cpu().tolist()
             top_logprobs = [None] + [{tokenizer.convert_ids_to_tokens(i.item()): v.item()} for v, i in zip(values.squeeze(-1), indices.squeeze(-1))]
             
             result = {
@@ -154,7 +156,7 @@ def inference_lm_eval(model, tokenizer, args, input_path: str, output_path: str)
             }
             results.append(result)
 
-            past_key_values.reset() # reset cache
+            past_key_values.reset() # reset kv cache
     
     with open(output_path, 'w') as f:
         for result in results:
