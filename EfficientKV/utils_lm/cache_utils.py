@@ -52,7 +52,7 @@ class SinkCache(Cache):
 
     is_sliding = True
 
-    def __init__(self, model, 
+    def __init__(self, model, score_tracker,
                  window_length: int = 1024, 
                  num_sink_tokens: int = 4, 
                  window_ratio: float = None, 
@@ -214,7 +214,7 @@ class H2OCache(Cache):
     is_sliding = True
 
     def __init__(self, model,
-                 score_tracker: OBCScoreTracker,
+                 score_tracker: Optional[OBCScoreTracker] = None,
                  window_length: int=1024, 
                  num_heavy_tokens: int=256, 
                  window_ratio: float = None, 
@@ -236,6 +236,9 @@ class H2OCache(Cache):
         
         if not attn_hook_registered(model):
             register_attn_hooks(model)
+        
+        if score_tracker is None:
+            score_tracker = OBCScoreTracker(p=1, use_hist_attn=True, use_act=False, accumulative=True)
         
         self.score_tracker = score_tracker
         assert self.score_tracker.accumulative and \
@@ -651,3 +654,11 @@ class OBCache(Cache):
                 outputs['evicted_value'] = values_to_select[:, ~hh_mask].view(
                     values_to_select.shape[0], -1, num_evicted, values_to_select.shape[-1])
         return outputs
+    
+    def reset(self):
+
+        self.key_cache.clear()
+        self.value_cache.clear()
+        self._seen_tokens = 0
+
+        self.score_tracker.reset()

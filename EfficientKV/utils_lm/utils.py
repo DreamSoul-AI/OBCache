@@ -124,7 +124,9 @@ class OBCScoreTracker:
         return hh_mask
 
     def reset(self):
-        self.all_scores.clear()
+        self.all_attn_scores.clear()
+        if self.use_act:
+            self.all_act_norms.clear()
 
 
 

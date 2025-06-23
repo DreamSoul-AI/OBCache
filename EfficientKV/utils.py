@@ -8,12 +8,14 @@ from transformers import AutoTokenizer, AutoModelForCausalLM
 
 from streaming_attention import *
 from utils_lm.cache_utils import *
+from utils_lm.utils import OBCScoreTracker
 
 
 cache_maps = {
     "sink-cache": SinkCache,
     "h2o-cache": H2OCache,
-    "cam-cache": CaMCache
+    "cam-cache": CaMCache,
+    "obcache": OBCache
 }
 
 model_path_maps = {
@@ -38,7 +40,13 @@ def load_models(model_name,
     cache_config = read_yaml(cache_config_path)
     cache_type = cache_config["cache_type"]
     cache_params = cache_config["cache_params"]
-    past_key_values = cache_maps[cache_type](model, **cache_params)
+    if 'score_tracker' in cache_params:
+        score_tracker = OBCScoreTracker(**cache_params['score_tracker'])
+        cache_params.pop('score_tracker')
+    else:
+        score_tracker = None
+
+    past_key_values = cache_maps[cache_type](model=model, score_tracker=score_tracker, **cache_params)
 
     return model, tokenizer, past_key_values
 

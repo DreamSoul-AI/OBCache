@@ -7,6 +7,9 @@ from utils_lm.cache_utils import *
 from utils_lm.generation_utils import LMGenerator, LMGenerationConfig
 from utils import replace_attn_fwd, seed_everything
 
+from utils_lm.cache_utils import OBCache
+from utils_lm.utils import OBCScoreTracker
+
 from transformers.cache_utils import Cache, DynamicCache
 
 
@@ -30,9 +33,16 @@ seed_everything(42)
 #                                 do_sample=True, temperature=0.7, top_k=20, top_p=0.8) # default qwen2 generation configs
 
 # past_key_values = DynamicCache() # specify cache type
-# past_key_values = SinkCache(window_length=64, num_sink_tokens=4)
-past_key_values = CaMCache(model, m=32, evict_method='sink', merge_score_fn='acc', window_length=64, num_sink_tokens=4)
-# past_key_values = H2OCache(model, window_length=64, num_heavy_tokens=4) #window_ratio=0.5, heavy_ratio=0.1)
+# past_key_values = SinkCache(model, window_length=64, num_sink_tokens=4)
+# past_key_values = CaMCache(model, m=32, evict_method='h2o', window_length=64, num_heavy_tokens=4)
+past_key_values = OBCache(model, 
+                          score_tracker=OBCScoreTracker(p=1, use_act=True),
+                        #   window_length=64, num_heavy_tokens=4,
+                          window_ratio=0.5, heavy_ratio=0.1,
+                          )
+# past_key_values = H2OCache(model, 
+#                            score_tracker=OBCScoreTracker(p=1, use_hist_attn=True, use_act=False, accumulative=True),
+#                            window_length=64, num_heavy_tokens=4) #window_ratio=0.5, heavy_ratio=0.1)
 # print(isinstance(past_key_values, Cache))
 # outputs = lm_generator.generate(text, gen_config, past_key_values)
 # print("generated response: \n", outputs.generated_text)
@@ -42,8 +52,8 @@ outputs = model.generate(
     past_key_values=past_key_values,
     return_dict_in_generate=True,
     output_attentions=True,
-    max_new_tokens=12, 
-    min_new_tokens=12, 
+    max_new_tokens=128, 
+    min_new_tokens=70, 
     do_sample=True, 
     temperature=0.7, 
     top_k=20, 
@@ -57,5 +67,5 @@ generated_text = tokenizer.decode(
 print("generated response: \n", generated_text)
 
 
-from transformers import Qwen2Model, LlamaModel
+# from transformers import Qwen2Model, LlamaModel
 

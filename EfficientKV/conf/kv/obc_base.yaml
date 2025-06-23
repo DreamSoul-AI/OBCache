@@ -1,0 +1,9 @@
+cache_type: obcache
+cache_params:
+  score_tracker:
+    p: 2
+    use_act: True
+  window_length: 256
+  num_heavy_tokens: 128
+  window_ratio: null
+  heavy_ratio: null
