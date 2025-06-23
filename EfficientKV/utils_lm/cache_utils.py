@@ -511,3 +511,143 @@ class CaMCache(Cache):
     def reset(self):
         self.evict_fn.reset()
         self.score_tracker.reset()
+
+
+
+class OBCache(Cache):
+
+    is_sliding = True
+
+    def __init__(self, model,
+                 score_tracker: OBCScoreTracker,
+                 window_length: int=1024, 
+                 num_heavy_tokens: int=256, 
+                 window_ratio: float = None, 
+                 heavy_ratio: float = None,
+                 streaming: bool = False) -> None:
+        
+        self.key_cache: List[torch.Tensor] = []
+        self.value_cache: List[torch.Tensor] = []        
+        self.window_length = window_length
+        self.num_heavy_tokens = num_heavy_tokens
+
+        if window_ratio is not None :
+            self.window_ratio = window_ratio
+        if heavy_ratio is not None:
+            self.heavy_ratio = heavy_ratio
+    
+        self._seen_tokens = 0  # Used in `generate` to keep tally of how many tokens the cache has seen
+        self.streaming = streaming
+        
+        if not attn_hook_registered(model):
+            register_attn_hooks(model)
+        
+        self.score_tracker = score_tracker
+
+    def get_seq_length(self, layer_idx: Optional[int] = 0) -> int:
+        """Returns the sequence length of the cached states. A layer index can be optionally passed."""
+        # TODO: deprecate this function in favor of `cache_position`
+        # Workaround to make 'key_states.shape[-2] + past_key_value.get_seq_length(self.layer_idx)' <= window_length
+        if len(self.key_cache) <= layer_idx:
+            return 0
+        return self.key_cache[layer_idx].shape[-2]
+
+    def get_max_cache_shape(self) -> Optional[int]:
+        """Returns the maximum sequence length of the cache object, in case of H2OCache it is the window length."""
+        return self.window_length
+    
+    @property
+    def is_full(self, layer_idx: Optional[int] = 0) -> bool:
+        return self.get_seq_length(layer_idx) >= self.window_length
+    
+    def update(
+        self,
+        key_states: torch.Tensor,
+        value_states: torch.Tensor,
+        layer_idx: int,
+        cache_kwargs: Optional[Dict[str, Any]] = None,
+        return_evicted: bool = False
+    ):
+        
+        num_coming = key_states.shape[-2]
+        if layer_idx == 0:
+            self._seen_tokens += num_coming
+    
+        if len(self.key_cache) <= layer_idx:
+            ## Empty cache
+            if hasattr(self, "window_ratio") and hasattr(self, "heavy_ratio"):
+                assert self.heavy_ratio < self.window_ratio, "Heavy ratio should be smaller than window ratio"
+                self.window_length = int(num_coming * self.window_ratio)
+                self.num_heavy_tokens = int(num_coming * self.heavy_ratio)
+
+            self.key_cache.append(key_states)
+            self.value_cache.append(value_states)
+
+        elif num_coming + self.get_seq_length(layer_idx) <= self.window_length:
+            ## Growing cache
+            self.key_cache[layer_idx] = torch.cat([self.key_cache[layer_idx], key_states], dim=-2)
+            self.value_cache[layer_idx] = torch.cat([self.value_cache[layer_idx], value_states], dim=-2)
+
+        else:
+            ## Shifting cache (decoding eviction)
+            if not self.streaming: 
+                num_coming = 0 # in non-streaming mode, always have seq_len = cache_size + 1
+
+            outputs = self.obc_eviction(
+                self.key_cache, self.value_cache, self.score_tracker, layer_idx, num_coming, key_states, value_states, return_evicted
+            )
+            self.key_cache[layer_idx] = outputs["new_key_cache"]
+            self.value_cache[layer_idx] = outputs["new_value_cache"]
+
+        # update key/value activation norms
+        self.score_tracker.update_act(key_states, value_states, layer_idx)
+        return self.key_cache[layer_idx], self.value_cache[layer_idx]
+
+    def obc_eviction(self, 
+                     key_caches,          # key_states of all layers
+                     value_caches,        # value_states of all layers
+                     score_tracker,       # ScoreTracker
+                     layer_idx,           # layer index
+                     num_coming=0,        # when tokens come 1 by 1, this is set to 0, otherwise it is the number of new tokens
+                     key_states=None,     # new key states
+                     value_states=None,   # new value states
+                     return_evicted=False # whether to return the evicted values (used for merging algorithms)
+                     ):
+        
+        key_cache, value_cache = key_caches[layer_idx], value_caches[layer_idx]
+
+        keys_to_keep = key_cache[:, :, -self.window_length + self.num_heavy_tokens + num_coming :] 
+        values_to_keep = value_cache[:, :, -self.window_length + self.num_heavy_tokens + num_coming :]   # [bsz, num_heads, num_recent_tokens, head_dim] 
+
+        keys_to_select = key_cache[:, :, : -self.window_length + self.num_heavy_tokens + num_coming] 
+        values_to_select = value_cache[:, :, : -self.window_length + self.num_heavy_tokens + num_coming] # [bsz, num_heads, num_hh + num_coming, head_dim]
+
+        hh_mask = score_tracker.update_evict(self.window_length, self.num_heavy_tokens, num_coming, layer_idx)
+        hh_mask = hh_mask.to(key_cache.device)
+
+        hh_keys = keys_to_select[:, hh_mask].view(
+                keys_to_select.shape[0], keys_to_select.shape[1], self.num_heavy_tokens, keys_to_select.shape[-1]) # [bsz, num_heads, num_heavy_tokens, head_dim]
+        hh_values = values_to_select[:, hh_mask].view(
+                values_to_select.shape[0], values_to_select.shape[1], self.num_heavy_tokens, values_to_select.shape[-1])
+        
+        # Concatenate heavy tokens, shifted & rotated tokens (if needed), and new tokens
+        key_cache = torch.cat([hh_keys, keys_to_keep, key_states], dim=-2)
+        value_cache = torch.cat([hh_values, values_to_keep, value_states], dim=-2)
+
+        outputs = {
+            "new_key_cache": key_cache,
+            "new_value_cache": value_cache,
+        }
+
+        if return_evicted:
+            num_evicted = keys_to_select.shape[-2] - self.num_heavy_tokens
+            if num_evicted == 0: # a special case when cache grows to budget_size
+                outputs['evicted_key'] = None
+                outputs['evicted_value'] = None
+                outputs['evicted_score'] = None
+            else:
+                outputs['evicted_key'] = keys_to_select[:, ~hh_mask].view(
+                    keys_to_select.shape[0], -1, num_evicted, keys_to_select.shape[-1])
+                outputs['evicted_value'] = values_to_select[:, ~hh_mask].view(
+                    values_to_select.shape[0], -1, num_evicted, values_to_select.shape[-1])
+        return outputs
