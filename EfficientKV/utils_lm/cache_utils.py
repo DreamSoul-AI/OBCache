@@ -191,19 +191,15 @@ class SinkCache(Cache):
             else:
                 outputs['evicted_key'] = keys_to_evict
                 outputs['evicted_value'] = values_to_evict
-                if not hasattr(self, "attn_score"):
+                if not hasattr(self, "score_tracker"):
                     raise ValueError("No AttentionScoreTracker found. Please assign it to the SinkCache object.")
                 
-                if self.attn_score.cur_attn is not None:     # merge_score_fn == "cur"
-                    outputs['evicted_score'] = self.attn_score.cur_attn[layer_idx][:, self.num_sink_tokens : -self.window_length + self.num_sink_tokens + num_coming]
-                else:                                        # merge_score_fn == "acc"
-                    outputs['evicted_score'] = self.attn_score.acc_attn[layer_idx][:, self.num_sink_tokens : -self.window_length + self.num_sink_tokens + num_coming]
-                    self.attn_score.acc_attn[layer_idx] = torch.cat(
-                        [self.attn_score.acc_attn[layer_idx][:, : self.num_sink_tokens],
-                        self.attn_score.acc_attn[layer_idx][:, -self.window_length + self.num_sink_tokens + num_coming :]],
-                        dim=-1
+                full_attn = self.score_tracker.all_attn_scores[layer_idx]
+                outputs['evicted_score'] = full_attn[:, self.num_sink_tokens : -self.window_length + self.num_sink_tokens + num_coming]    
+                self.score_tracker.all_attn_scores[layer_idx] = torch.cat(
+                        [full_attn[:, : self.num_sink_tokens], 
+                         full_attn[:, -self.window_length + self.num_sink_tokens + num_coming :]], dim=-1
                     )
-
         return outputs
 
     def reset(self):
@@ -218,6 +214,7 @@ class H2OCache(Cache):
     is_sliding = True
 
     def __init__(self, model,
+                 score_tracker: OBCScoreTracker,
                  window_length: int=1024, 
                  num_heavy_tokens: int=256, 
                  window_ratio: float = None, 
@@ -240,7 +237,11 @@ class H2OCache(Cache):
         if not attn_hook_registered(model):
             register_attn_hooks(model)
         
-        self.attn_score = AttentionScoreTracker(score_fn=["acc"])
+        self.score_tracker = score_tracker
+        assert self.score_tracker.accumulative and \
+                self.score_tracker.use_hist_attn and \
+                 (not self.score_tracker.use_act) and \
+                    self.score_tracker.p == 1 
 
         
     def get_seq_length(self, layer_idx: Optional[int] = 0) -> int:
@@ -312,11 +313,10 @@ class H2OCache(Cache):
                 num_coming = 0 # in non-streaming mode, always have seq_len = cache_size + 1
 
             outputs = self.hh_eviction(
-                self.key_cache, self.value_cache, self.attn_score, layer_idx, num_coming, key_states, value_states, return_evicted
+                self.key_cache, self.value_cache, self.score_tracker, layer_idx, num_coming, key_states, value_states, return_evicted
             )
             self.key_cache[layer_idx] = outputs["new_key_cache"]
             self.value_cache[layer_idx] = outputs["new_value_cache"]
-            self.attn_score.acc_attn[layer_idx] = outputs["new_acc_attn_score"]
 
             if return_evicted:
                 return outputs
@@ -327,7 +327,7 @@ class H2OCache(Cache):
     def hh_eviction(self, 
                     key_caches,          # key_states of all layers
                     value_caches,        # value_states of all layers
-                    attn_score,          # AttentionScoreTracker (accumulative attention scores of all layers)
+                    score_tracker,          # AttentionScoreTracker (accumulative attention scores of all layers)
                     layer_idx,           # layer index
                     num_coming=0,        # when tokens come 1 by 1, this is set to 0, otherwise it is the number of new tokens
                     key_states=None,     # new key states
@@ -335,23 +335,19 @@ class H2OCache(Cache):
                     return_evicted=False # whether to return the evicted values (used for merging algorithms)
                     ):
         
-        key_cache = key_caches[layer_idx]
-        value_cache = value_caches[layer_idx]
-        acc_attn_score = attn_score.acc_attn[layer_idx]
-
+        key_cache, value_cache = key_caches[layer_idx], value_caches[layer_idx]
+         
         keys_to_keep = key_cache[:, :, -self.window_length + self.num_heavy_tokens + num_coming :] 
         values_to_keep = value_cache[:, :, -self.window_length + self.num_heavy_tokens + num_coming :]   # [bsz, num_heads, num_recent_tokens, head_dim] 
         
-        # Select heavy hitter tokens
         keys_to_select = key_cache[:, :, : -self.window_length + self.num_heavy_tokens + num_coming] 
         values_to_select = value_cache[:, :, : -self.window_length + self.num_heavy_tokens + num_coming] # [bsz, num_heads, num_hh + num_coming, head_dim]
 
-        score_to_select = acc_attn_score[:, : -self.window_length + self.num_heavy_tokens + num_coming]  # [num_heads, num_hh + num_coming]
-        _, keep_topk_idx = torch.topk(score_to_select, self.num_heavy_tokens, dim=-1)
-        keep_topk_idx = keep_topk_idx.sort().values
-        hh_mask = torch.zeros(score_to_select.shape, dtype=torch.bool).to(key_cache.device).scatter(
-            -1, keep_topk_idx, 1
-        )
+        if return_evicted: 
+            attn_to_select = score_tracker.all_attn_scores[layer_idx][:, : -self.window_length + self.num_heavy_tokens + num_coming]
+        
+        hh_mask = score_tracker.update_evict(self.window_length, self.num_heavy_tokens, num_coming, layer_idx)
+        hh_mask = hh_mask.to(key_cache.device)
 
         hh_keys = keys_to_select[:, hh_mask].view(
                 keys_to_select.shape[0], keys_to_select.shape[1], self.num_heavy_tokens, keys_to_select.shape[-1]) # [bsz, num_heads, num_heavy_tokens, head_dim]
@@ -362,18 +358,11 @@ class H2OCache(Cache):
         key_cache = torch.cat([hh_keys, keys_to_keep, key_states], dim=-2)
         value_cache = torch.cat([hh_values, values_to_keep, value_states], dim=-2)
 
-        # Prune acc_attn_score for evicted tokens
-        score_to_keep = acc_attn_score[:, -self.window_length + self.num_heavy_tokens + num_coming :]
-        score_to_select = acc_attn_score[:, : -self.window_length + self.num_heavy_tokens + num_coming]
-        hh_score = score_to_select[hh_mask]
-        hh_score = hh_score.view(-1, self.num_heavy_tokens)
-        acc_attn_score = torch.cat([hh_score, score_to_keep], dim=-1)
-
         outputs = {
             "new_key_cache": key_cache,
             "new_value_cache": value_cache,
-            "new_acc_attn_score": acc_attn_score,
         }
+
         if return_evicted:
             num_evicted = keys_to_select.shape[-2] - self.num_heavy_tokens
             if num_evicted == 0: # a special case when cache grows to budget_size
@@ -385,12 +374,7 @@ class H2OCache(Cache):
                     keys_to_select.shape[0], -1, num_evicted, keys_to_select.shape[-1])
                 outputs['evicted_value'] = values_to_select[:, ~hh_mask].view(
                     values_to_select.shape[0], -1, num_evicted, values_to_select.shape[-1])
-                
-                if attn_score.cur_attn is not None:     # merge_score_fn == "cur"
-                    outputs['evicted_score'] = attn_score.cur_attn[layer_idx][:, : -self.window_length + self.num_heavy_tokens + num_coming][
-                            :, ~hh_mask].view(score_to_select.size(0), -1)       
-                else:                                   # merge_score_fn == "acc"
-                    outputs['evicted_score'] = score_to_select[~hh_mask].view(score_to_select.size(0), -1)
+                outputs['evicted_score'] = attn_to_select[~hh_mask].view(attn_to_select.size(0), -1)
 
         return outputs
     
@@ -401,7 +385,7 @@ class H2OCache(Cache):
         self.value_cache.clear()
         self._seen_tokens = 0
 
-        self.attn_score.reset()
+        self.score_tracker.reset()
     
 
 class CaMCache(Cache):
@@ -410,25 +394,22 @@ class CaMCache(Cache):
                  model, 
                  m: int=32, # number of to-be-merged tokens
                  evict_method: str="sink", 
-                 merge_score_fn: str="cur",
                  **ekwargs):
         super().__init__()
         assert evict_method in self.VALID_EVICTION, f"Eviction algorithm {evict_method} not in {self.VALID_EVICTION}"
 
         self.m = m
-        self.merge_score_fn = merge_score_fn
         register_attn_hooks(model)
         
+        self.score_tracker = OBCScoreTracker(p=1, use_hist_attn=True, use_act=False, accumulative=True)
         if evict_method == "sink":
-            self.attn_score = AttentionScoreTracker(score_fn=[merge_score_fn])
             self.evict_fn = SinkCache(model, **ekwargs)
-            self.evict_fn.attn_score = self.attn_score
+            self.evict_fn.score_tracker = self.score_tracker
             self.recent_tokens = self.evict_fn.window_length - self.evict_fn.num_sink_tokens
 
         elif evict_method == "h2o":
-            self.attn_score = AttentionScoreTracker(score_fn=set(["acc", merge_score_fn]))
-            self.evict_fn = H2OCache(model, **ekwargs)
-            self.evict_fn.attn_score = self.attn_score
+            self.evict_fn = H2OCache(model, self.score_tracker, **ekwargs)
+            self.evict_fn.score_tracker = self.score_tracker
             self.recent_tokens = self.evict_fn.window_length - self.evict_fn.num_heavy_tokens
 
         if self.m > self.recent_tokens:
@@ -436,12 +417,8 @@ class CaMCache(Cache):
             warnings.warn(
                 f"Number of tokens to be merged {self.m} is set larger than the number of recent tokens {self.recent_tokens}. It is reset to {self.recent_tokens}.")
     
-    @property
-    def merge_score(self):
-        if self.merge_score_fn == "cur":
-            return self.attn_score.cur_attn
-        elif self.merge_score_fn == "acc":
-            return self.attn_score.acc_attn
+    def merge_score(self, layer_idx):
+        return self.score_tracker.retrieve_score(layer_idx)
 
     @property
     def key_cache(self):
@@ -519,7 +496,7 @@ class CaMCache(Cache):
             # no merging during prefilling eviction
             return value_states
 
-        recent_mean = self.merge_score[layer_idx][:, -self.recent_tokens:].mean(dim=-1, keepdim=True)  # [num_heads, 1]
+        recent_mean = self.merge_score(layer_idx)[:, -self.recent_tokens:].mean(dim=-1, keepdim=True)  # [num_heads, 1]
         merge_prob = evicted_score / recent_mean                                                       # [num_heads, 1]
         # if layer_idx == 0: (when merge_prob > 0.5, merging should perform better than pure eviction)
         #     print("merge_prob: ", merge_prob.tolist(), " > 0.5 ? ", (merge_prob>0.5).tolist(), end = " ")
@@ -533,4 +510,4 @@ class CaMCache(Cache):
 
     def reset(self):
         self.evict_fn.reset()
-        self.attn_score.reset()
+        self.score_tracker.reset()
