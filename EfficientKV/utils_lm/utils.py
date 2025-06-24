@@ -107,7 +107,7 @@ class OBCScoreTracker:
         score_to_select = score[:, : -window_length + num_heavy_tokens + num_coming]  # [num_heads, num_hh + num_coming]
         _, keep_topk_idx = torch.topk(score_to_select, num_heavy_tokens, dim=-1)
         keep_topk_idx = keep_topk_idx.sort().values
-        hh_mask = torch.zeros(score_to_select.shape, dtype=torch.bool).scatter(-1, keep_topk_idx, 1)
+        hh_mask = torch.zeros(score_to_select.shape, dtype=torch.bool, device=score_to_select.device).scatter(-1, keep_topk_idx, 1)
 
         # update score: remove evicted entries for both attn and act
         attn_to_keep = self.all_attn_scores[layer_idx][:, -window_length + num_heavy_tokens + num_coming :]

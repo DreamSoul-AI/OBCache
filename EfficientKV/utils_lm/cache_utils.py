@@ -395,6 +395,7 @@ class CaMCache(Cache):
     VALID_EVICTION = ["sink", "h2o"]
     def __init__(self, 
                  model, 
+                 score_tracker,
                  m: int=32, # number of to-be-merged tokens
                  evict_method: str="sink", 
                  **ekwargs):
