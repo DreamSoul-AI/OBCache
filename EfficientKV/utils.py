@@ -15,7 +15,7 @@ cache_maps = {
     "sink-cache": SinkCache,
     "h2o-cache": H2OCache,
     "cam-cache": CaMCache,
-    "obcache": OBCache
+    "ob-cache": OBCache
 }
 
 model_path_maps = {
@@ -25,7 +25,8 @@ model_path_maps = {
 
 
 def load_models(model_name, 
-                cache_config_path,
+                cache_config_path="",
+                cache_config=None,
                 streaming=False):
 
     # load model
@@ -37,7 +38,8 @@ def load_models(model_name,
         print("Position Rolling Enabeled for Streaming Attention")
 
     # init cache algorithm
-    cache_config = read_yaml(cache_config_path)
+    if cache_config is None:
+        cache_config = read_yaml(cache_config_path)
     cache_type = cache_config["cache_type"]
     cache_params = cache_config["cache_params"]
     if 'score_tracker' in cache_params:

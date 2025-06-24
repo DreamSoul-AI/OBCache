@@ -1,4 +1,4 @@
-cache_type: obcache
+cache_type: ob-cache
 cache_params:
   score_tracker:
     p: 2
