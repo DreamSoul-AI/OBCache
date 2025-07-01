@@ -20,7 +20,12 @@ def parse_args():
     parser.add_argument("--model_name", type=str, default="", help="LLM model name")
     parser.add_argument("--num_eval_sample", type=int, default=1000, help="Number of prompts to complete")
 
-    parser.add_argument("--cache_config_path", type=str, default="", help="Path to the cache config file")
+    parser.add_argument("--cache_type", type=str, default="sink-cache", choices=["sink-cache", "h2o-cache", "cam-cache", "ob-cache", "recent-cache"],)
+    parser.add_argument("--special_token_num", type=int, default=4, help="Number of special tokens in the cache")
+    parser.add_argument("--cache_bugdet_num", type=int, default=2048, help="Number of tokens in the cache")
+    parser.add_argument("--special_token_ratio", type=float, default=None, help="Ratio of special tokens in the cache")
+    parser.add_argument("--cache_budget_ratio", type=float, default=None, help="Ratio of cache budget")
+    parser.add_argument("--p", type=int, default=1, help="norm p")
     
     parser.add_argument("--seed", type=int, default=42, help="random seed for initialization")
     parser.add_argument("--no_cuda", action="store_true", help="Avoid using CUDA when available")
@@ -55,7 +60,7 @@ def run():
     args = parse_args()
     seed_everything(args.seed)
 
-    model, tokenizer, past_key_values = load_models(args.model_name, args.cache_config_path)
+    model, tokenizer, past_key_values = load_models(args.model_name, cache_config=make_cache_config(args))
     model.half().eval()
     model = model.to(args.device)
     print(f"model loaded on {args.device}")

@@ -18,7 +18,9 @@ def parse_args():
     parser.add_argument("--model_name", type=str, default="", help="LLM model name")
     parser.add_argument("--num_eval_token", type=int, default=4000000, help="Number of tokens to evaluate")
 
-    parser.add_argument("--cache_type", type=str, default="sink-cache", choices=["sink-cache", "h2o-cache", "cam-cache", "ob-cache"],)
+    parser.add_argument("--data_name", type=str, default="pg19", choices=["wikitext-2", "pg19", "c4"], help="Dataset to evaluate on")
+
+    parser.add_argument("--cache_type", type=str, default="sink-cache", choices=["sink-cache", "h2o-cache", "cam-cache", "ob-cache", "recent-cache"],)
     parser.add_argument("--special_token_num", type=int, default=4, help="Number of special tokens in the cache")
     parser.add_argument("--cache_bugdet_num", type=int, default=2048, help="Number of tokens in the cache")
     parser.add_argument("--special_token_ratio", type=float, default=None, help="Ratio of special tokens in the cache")
@@ -33,55 +35,38 @@ def parse_args():
     args.n_gpu = 0 if args.no_cuda else torch.cuda.device_count()
     return args
 
-def make_cache_config(args):
-    cache_config = {
-        "cache_type": args.cache_type,
-        "cache_params": {
-            "window_length": args.cache_bugdet_num,
-            "window_ratio": args.cache_budget_ratio,
-        }
-    }
-    if args.cache_type in ["ob-cache", "h2o-cache", "cam-cache"]:
-        cache_config["cache_params"]["num_heavy_tokens"] = args.special_token_num
-        cache_config["cache_params"]["heavy_ratio"] = args.special_token_ratio
-
-    elif args.cache_type == "sink-cache":
-        cache_config["cache_params"]["num_sink_tokens"] = args.special_token_num
-        cache_config["cache_params"]["sink_ratio"] = args.special_token_ratio
-
-    if args.cache_type == "ob-cache":
-        cache_config["cache_params"]["score_tracker"] = {
-            "p": args.p,
-            "use_act": True
-        }
-
-    if args.cache_type == "cam-cache":
-        cache_config["cache_params"]["m"] = 32
-        cache_config["cache_params"]["evict_method"] = "h2o"
-    
-    return cache_config
-    
 
 def run():
     args = parse_args()
     seed_everything(args.seed)
 
     model, tokenizer, past_key_values = load_models(args.model_name, cache_config=make_cache_config(args))
-    print("model and tokenizer loaded")
+    print("model, tokenizer, cache algorithm loaded")
+    if args.cache_type != "recent-cache":
+        replace_attn_fwd(model, model_name="llama" if "llama" in args.model_name else "qwen2")
+        print("position rolling enabled")
+    
     model.eval()
     model = model.to(args.device)
     print(f"model moved to {args.device}")
 
     lm_generator = LMGenerator(model, tokenizer)
 
-    from datasets import load_dataset
-    data = load_dataset('wikitext', 'wikitext-2-raw-v1', split='test')
+    if args.data_name == "wikitext-2":
+        from datasets import load_dataset
+        data = load_dataset('wikitext', 'wikitext-2-raw-v1', split='test')
+        text = data['text']
+    elif args.data_name == "pg19":
+        with open("../data/perplexity/pg19_test_10146.txt", "r", encoding="utf-8") as f:
+            text = f.read() # 57721 tokens
+        text = [text]
 
-    lm_generator.eval_perplexity(data['text'], 
-                                 past_key_values,
-                                 args.num_eval_token,
-                                 save_path=args.save_path,
-                                 exp_name=args.exp_name)
+    with torch.no_grad():
+        lm_generator.eval_perplexity(text, 
+                                    past_key_values,
+                                    args.num_eval_token,
+                                    save_path=args.save_path,
+                                    exp_name=args.exp_name)
                                  
 
 if __name__ == "__main__":
@@ -91,12 +76,12 @@ if __name__ == "__main__":
 """
 python eval_lm.py \
     --save_path ../exp_ppl/ \
-    --exp_name ppl_sink_4_508 \
+    --exp_name ppl_sink_4_252 \
     --model_name qwen2 \
     --cache_type sink-cache \
-    --cache_bugdet_num 512 \
+    --cache_bugdet_num 256 \
     --special_token_num 4 \
-    --num_eval_token 3000
+    --num_eval_token 10000
 
 python eval_lm.py \
     --save_path ../exp_ppl/ \
@@ -105,25 +90,34 @@ python eval_lm.py \
     --cache_type h2o-cache \
     --cache_bugdet_num 256 \
     --special_token_num 128 \
-    --num_eval_token 3000
+    --num_eval_token 10000
 
 python eval_lm.py \
     --save_path ../exp_ppl/ \
-    --exp_name ppl_obc_256_256_p1 \
+    --exp_name ppl_h2o+cam_128_128 \
     --model_name qwen2 \
-    --cache_type obc-cache \
-    --cache_bugdet_num 512 \
-    --special_token_num 256 \
+    --cache_type cam-cache \
+    --cache_bugdet_num 256 \
+    --special_token_num 128 \
+    --num_eval_token 10000
+
+python eval_lm.py \
+    --save_path ../exp_ppl/ \
+    --exp_name ppl_obc_128_128_p1 \
+    --model_name qwen2 \
+    --cache_type ob-cache \
+    --cache_bugdet_num 256 \
+    --special_token_num 128 \
     --p 1 \
-    --num_eval_token 3000
+    --num_eval_token 10000
 
 python eval_lm.py \
     --save_path ../exp_ppl/ \
-    --exp_name ppl_obc_256_256_p2 \
+    --exp_name ppl_obc_128_128_p2 \
     --model_name qwen2 \
-    --cache_type obc-cache \
-    --cache_bugdet_num 512 \
-    --special_token_num 256 \
+    --cache_type ob-cache \
+    --cache_bugdet_num 256 \
+    --special_token_num 128 \
     --p 2 \
-    --num_eval_token 3000
+    --num_eval_token 10000
 """

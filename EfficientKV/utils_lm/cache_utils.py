@@ -435,6 +435,10 @@ class CaMCache(Cache):
     @property
     def _seen_tokens(self):
         return self.evict_fn._seen_tokens
+    
+    @property
+    def is_full(self, layer_idx: Optional[int] = 0) -> bool:
+        return self.evict_fn.is_full
 
     def get_seq_length(self, layer_idx: Optional[int] = 0) -> int:
         return self.evict_fn.get_seq_length(layer_idx)
