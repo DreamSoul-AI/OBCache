@@ -67,6 +67,10 @@ def run():
 
     requests = prep_data(args.input_path, args.num_eval_sample)
     print("data loaded -- {} samples to evaluate".format(len(requests)))
+
+    apply_chat_template = "Instruct" in model.name_or_path or "chat" in model.name_or_path
+    if apply_chat_template:
+        print("Apply chat template for generation...")
     
     results = []
     r1, r2, rl = [], [], []
@@ -74,17 +78,15 @@ def run():
     
     pbar = tqdm.tqdm(total=len(requests), desc="LLM evaluating...")
     for request in requests:
-        
         prompt = request['article']
-        if args.model_name == 'qwen2':
+        if apply_chat_template:
             messages = [
                 {"role": "system", "content": "You are a helpful assistant."},
                 {"role": "user", "content": prompt}
-            ]   # required step for Qwen2-Instruct
+            ]
             text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         else:
             text = prompt
-
 
         past_key_values.reset() # reset cache for each new prompt
         input_ids = tokenizer.encode(text, add_special_tokens=False, return_tensors="pt").to(model.device)
