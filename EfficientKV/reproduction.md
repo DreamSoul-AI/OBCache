@@ -1,6 +1,6 @@
-# H2O, Sink, CaM reproduction results
+## H2O, Sink, CaM reproduction results
 
-## Text Summarization (XSUM Benchmark Zero-Shot; Llama-2-7b-chat-hf)
+# Text Summarization (XSUM Benchmark Zero-Shot; Llama-2-7b-chat-hf)
 
 | Method                 | Paper Reported (1000 samples) | Reproduced from Released Code (100 samples) | Our Reproduction (100 samples) |
 |------------------------|-------------------------------|---------------------------------------------|--------------------------------|
@@ -16,26 +16,26 @@
 Method entries are in the form of "method (special_token_budget/ratio + recent_token_budget/ratio)"
 
 
-## OBC Implementation (XSUM Benchmark Zero-Shot 100 samples; Toy Model - Qwen2-0.5B-Instruct)
+## OBC Implementation
 
-### Fixed Budget (128 + 128)
+### XSUM Benchmark Zero-Shot 100 samples: Llama2-7b-chat-hf (half-p) & Qwen2-1.5B-Instruct 
+| Method                                          | R-1 / R-2 / R-L (llama)         | R-1 / R-2 / R-L (qwen2)|
+|-------------------------------------------------|---------------------------------|------------------------|
+| Sink (4 sink + 252 recent)                      | 21.77 / 5.419 / **17.23**       | 20.08 / 4.529 / 15.68  |       
+| H2O (128 hh + 128 recent)                       | **23.05** / 5.561 / 17.12       | 21.91 / 5.300 / 17.25  |
+| H2O (128 hh + 128 recent) w/ CaM                | 22.42 / 5.643 / 17.04           | 21.42 / 5.082 / 17.23  | 
+| OBC (128 hh + 128 recent; p=1)                  | 22.76 / 5.775 / 17.17           | 21.06 / 5.052 / 16.99  |
+| OBC (128 hh + 128 recent; p=2)                  | 22.74 / **5.785** / 17.01       | **22.48** / **5.530** / **17.65**  |
+| OBC (128 hh + 128 recent; p=2 w/ obs merging)   |                                 |                        |
 
-| Method                                              | R-1 / R-2 / R-L             |
-|-----------------------------------------------------|-----------------------------|
-| H2O (128 + 128)                                     | *19.17 / **3.870** / 15.27* |
-| H2O (128 + 128) w/ CaM                              | ***19.26** / 3.346 / **15.41*** |
-| OBC (128 + 128; p=1 w/ value norm)                  | 19.19 / 3.016 / 15.38       |
-| OBC (128 + 128; p=2 w/ value norm)                  | 18.61 / 3.239 / 14.76       |
-| OBC (128 + 128; p=2 w/ value norm w/ obs merging)   |                             |
 
-
-### Ratio Budget (10% + 10%)
-
-| Method                                              | R-1 / R-2 / R-L             |
-|-----------------------------------------------------|-----------------------------|
-| H2O (10% + 10%)                                     | *17.57 / **3.102** / 14.05* |
-| H2O (10% + 10%) w/ CaM                              | ***19.19** / 3.016 / **15.38*** |
-| OBC (10% + 10%; p=1 w/ value norm)                  | 16.68 / 2.816 / 12.95       |
-| OBC (10% + 10%; p=2 w/ value norm)                  | 18.21 / 2.890 / 14.20       |
-| OBC (10% + 10%; p=2 w/ value norm w/ obs merging)   |                             |
-
+### Wikitext2 Benchmark 5000 tokens: Llama2-7b-hf & Qwen2-1.5B 
+| Method                                          | ppl (llama) | ppl (qwen2)| 
+|-------------------------------------------------|-------------|------------|
+| Baseline (512 recent)                           |   458.07    |  7961.2    |
+| Sink (4 sink + 508 recent)                      |   **8.75**  |  108.1     |
+| H2O (256 hh + 256 recent)                       |   11.68     |  93.07     |
+| H2O (256 hh + 256 recent) w/ CaM                |   643.73    |  269.9     |
+| OBC (256 hh + 256 recent; p=1)                  |   10.44     |  92.67     |
+| OBC (256 hh + 256 recent; p=2)                  |   17.59     |  **90.89** | 
+| OBC (256 hh + 256 recent; p=2 w/ obs merging)   |             |            |
