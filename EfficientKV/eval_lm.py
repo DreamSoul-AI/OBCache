@@ -17,8 +17,9 @@ def parse_args():
 
     parser.add_argument("--model_name", type=str, default="", help="LLM model name")
     parser.add_argument("--num_eval_token", type=int, default=4000000, help="Number of tokens to evaluate")
+    parser.add_argument("--num_trials", type=int, default=5, help="Number of trials for evaluation")
 
-    parser.add_argument("--data_name", type=str, default="pg19", choices=["wikitext-2", "pg19", "c4"], help="Dataset to evaluate on")
+    parser.add_argument("--data_name", type=str, default="wikitext-2", choices=["wikitext-2", "pg19", "c4"], help="Dataset to evaluate on")
 
     parser.add_argument("--cache_type", type=str, default="sink-cache", choices=["sink-cache", "h2o-cache", "cam-cache", "ob-cache", "recent-cache"],)
     parser.add_argument("--special_token_num", type=int, default=4, help="Number of special tokens in the cache")
@@ -65,6 +66,7 @@ def run():
         lm_generator.eval_perplexity(text, 
                                     past_key_values,
                                     args.num_eval_token,
+                                    num_trials=args.num_trials,
                                     save_path=args.save_path,
                                     exp_name=args.exp_name)
                                  
