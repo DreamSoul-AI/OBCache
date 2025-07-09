@@ -29,7 +29,7 @@ def make_cache_config(args):
     cache_config = {
         "cache_type": args.cache_type,
         "cache_params": {
-            "window_length": args.cache_bugdet_num,
+            "window_length": args.cache_budget_num,
             "window_ratio": args.cache_budget_ratio,
         }
     }

@@ -22,7 +22,7 @@ def parse_args():
 
     parser.add_argument("--cache_type", type=str, default="sink-cache", choices=["sink-cache", "h2o-cache", "cam-cache", "ob-cache", "recent-cache"],)
     parser.add_argument("--special_token_num", type=int, default=4, help="Number of special tokens in the cache")
-    parser.add_argument("--cache_bugdet_num", type=int, default=2048, help="Number of tokens in the cache")
+    parser.add_argument("--cache_budget_num", type=int, default=2048, help="Number of tokens in the cache")
     parser.add_argument("--special_token_ratio", type=float, default=None, help="Ratio of special tokens in the cache")
     parser.add_argument("--cache_budget_ratio", type=float, default=None, help="Ratio of cache budget")
     parser.add_argument("--p", type=int, default=1, help="norm p")

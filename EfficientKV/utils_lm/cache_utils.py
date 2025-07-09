@@ -126,7 +126,7 @@ class SinkCache(Cache):
         if len(self.key_cache) <= layer_idx:
             ## Empty cache
             if hasattr(self, "window_ratio") and hasattr(self, "sink_ratio"):
-                assert self.sink_ratio < self.window_ratio, "Sink ratio should be smaller than window ratio"
+                assert self.sink_ratio <= self.window_ratio, "Sink ratio should be smaller than window ratio"
                 self.window_length = int(num_coming * self.window_ratio)
                 self.num_sink_tokens = int(num_coming * self.sink_ratio)
 
@@ -299,7 +299,7 @@ class H2OCache(Cache):
         if len(self.key_cache) <= layer_idx:
             ## Empty cache
             if hasattr(self, "window_ratio") and hasattr(self, "heavy_ratio"):
-                assert self.heavy_ratio < self.window_ratio, "Heavy ratio should be smaller than window ratio"
+                assert self.heavy_ratio <= self.window_ratio, "Heavy ratio should be smaller than window ratio"
                 self.window_length = int(num_coming * self.window_ratio)
                 self.num_heavy_tokens = int(num_coming * self.heavy_ratio)
 

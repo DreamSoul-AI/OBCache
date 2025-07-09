@@ -22,7 +22,7 @@ def parse_args():
 
     parser.add_argument("--cache_type", type=str, default="sink-cache", choices=["sink-cache", "h2o-cache", "cam-cache", "ob-cache", "recent-cache"],)
     parser.add_argument("--special_token_num", type=int, default=4, help="Number of special tokens in the cache")
-    parser.add_argument("--cache_bugdet_num", type=int, default=2048, help="Number of tokens in the cache")
+    parser.add_argument("--cache_budget_num", type=int, default=2048, help="Number of tokens in the cache")
     parser.add_argument("--special_token_ratio", type=float, default=None, help="Ratio of special tokens in the cache")
     parser.add_argument("--cache_budget_ratio", type=float, default=None, help="Ratio of cache budget")
     parser.add_argument("--p", type=int, default=1, help="norm p")
@@ -79,7 +79,7 @@ python eval_lm.py \
     --exp_name ppl_sink_4_252 \
     --model_name qwen2 \
     --cache_type sink-cache \
-    --cache_bugdet_num 256 \
+    --cache_budget_num 256 \
     --special_token_num 4 \
     --num_eval_token 10000
 
@@ -88,7 +88,7 @@ python eval_lm.py \
     --exp_name ppl_h2o_128_128 \
     --model_name qwen2 \
     --cache_type h2o-cache \
-    --cache_bugdet_num 256 \
+    --cache_budget_num 256 \
     --special_token_num 128 \
     --num_eval_token 10000
 
@@ -97,7 +97,7 @@ python eval_lm.py \
     --exp_name ppl_h2o+cam_128_128 \
     --model_name qwen2 \
     --cache_type cam-cache \
-    --cache_bugdet_num 256 \
+    --cache_budget_num 256 \
     --special_token_num 128 \
     --num_eval_token 10000
 
@@ -106,7 +106,7 @@ python eval_lm.py \
     --exp_name ppl_obc_128_128_p1 \
     --model_name qwen2 \
     --cache_type ob-cache \
-    --cache_bugdet_num 256 \
+    --cache_budget_num 256 \
     --special_token_num 128 \
     --p 1 \
     --num_eval_token 10000
@@ -116,7 +116,7 @@ python eval_lm.py \
     --exp_name ppl_obc_128_128_p2 \
     --model_name qwen2 \
     --cache_type ob-cache \
-    --cache_bugdet_num 256 \
+    --cache_budget_num 256 \
     --special_token_num 128 \
     --p 2 \
     --num_eval_token 10000
