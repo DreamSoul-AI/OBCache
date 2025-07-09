@@ -165,18 +165,19 @@ class SinkCache(Cache):
         
         key_cache = key_caches[layer_idx]
         value_cache = value_caches[layer_idx]
+        recent_cutoff = -self.window_length + self.num_sink_tokens + num_coming if self.num_sink_tokens < self.window_length else key_cache.shape[2]-num_coming
 
         # Concatenate sink tokens, shifted & rotated tokens (if needed), and new tokens
-        keys_to_keep = key_cache[:, :, -self.window_length + self.num_sink_tokens + num_coming :]
+        keys_to_keep = key_cache[:, :, recent_cutoff:]
         sink_keys = key_cache[:, :, : self.num_sink_tokens]
         if return_evicted:
-            keys_to_evict = key_cache[:, :, self.num_sink_tokens : -self.window_length + self.num_sink_tokens + num_coming]
+            keys_to_evict = key_cache[:, :, self.num_sink_tokens : recent_cutoff]
         key_cache = torch.cat([sink_keys, keys_to_keep, key_states], dim=-2)
 
-        values_to_keep = value_cache[:, :, -self.window_length + self.num_sink_tokens + num_coming :]
+        values_to_keep = value_cache[:, :, recent_cutoff:]
         sink_values = value_cache[:, :, : self.num_sink_tokens]
         if return_evicted:
-            values_to_evict = value_cache[:, :, self.num_sink_tokens : -self.window_length + self.num_sink_tokens + num_coming]
+            values_to_evict = value_cache[:, :, self.num_sink_tokens : recent_cutoff]
         value_cache = torch.cat([sink_values, values_to_keep, value_states], dim=-2)
 
         outputs = {
@@ -195,10 +196,10 @@ class SinkCache(Cache):
                     raise ValueError("No AttentionScoreTracker found. Please assign it to the SinkCache object.")
                 
                 full_attn = self.score_tracker.all_attn_scores[layer_idx]
-                outputs['evicted_score'] = full_attn[:, self.num_sink_tokens : -self.window_length + self.num_sink_tokens + num_coming]    
+                outputs['evicted_score'] = full_attn[:, self.num_sink_tokens : recent_cutoff]    
                 self.score_tracker.all_attn_scores[layer_idx] = torch.cat(
                         [full_attn[:, : self.num_sink_tokens], 
-                         full_attn[:, -self.window_length + self.num_sink_tokens + num_coming :]], dim=-1
+                         full_attn[:, recent_cutoff :]], dim=-1
                     )
         return outputs
 
@@ -339,16 +340,17 @@ class H2OCache(Cache):
                     ):
         
         key_cache, value_cache = key_caches[layer_idx], value_caches[layer_idx]
-         
-        keys_to_keep = key_cache[:, :, -self.window_length + self.num_heavy_tokens + num_coming :] 
-        values_to_keep = value_cache[:, :, -self.window_length + self.num_heavy_tokens + num_coming :]   # [bsz, num_heads, num_recent_tokens, head_dim] 
-        
-        keys_to_select = key_cache[:, :, : -self.window_length + self.num_heavy_tokens + num_coming] 
-        values_to_select = value_cache[:, :, : -self.window_length + self.num_heavy_tokens + num_coming] # [bsz, num_heads, num_hh + num_coming, head_dim]
+        recent_cutoff = -self.window_length + self.num_heavy_tokens + num_coming if self.num_heavy_tokens < self.window_length else key_cache.shape[2]-num_coming
+
+        keys_to_keep = key_cache[:, :, recent_cutoff:]
+        values_to_keep = value_cache[:, :, recent_cutoff:]   # [bsz, num_heads, num_recent_tokens, head_dim]
+
+        keys_to_select = key_cache[:, :, :recent_cutoff]
+        values_to_select = value_cache[:, :, :recent_cutoff] # [bsz, num_heads, num_hh + num_coming, head_dim]
 
         if return_evicted: 
-            attn_to_select = score_tracker.all_attn_scores[layer_idx][:, : -self.window_length + self.num_heavy_tokens + num_coming]
-        
+            attn_to_select = score_tracker.all_attn_scores[layer_idx][:, :recent_cutoff]
+
         hh_mask = score_tracker.update_evict(self.window_length, self.num_heavy_tokens, num_coming, layer_idx)
         hh_mask = hh_mask.to(key_cache.device)
 
@@ -623,12 +625,13 @@ class OBCache(Cache):
                      ):
         
         key_cache, value_cache = key_caches[layer_idx], value_caches[layer_idx]
+        recent_cutoff = -self.window_length + self.num_heavy_tokens + num_coming if self.num_heavy_tokens < self.window_length else key_cache.shape[2]-num_coming
 
-        keys_to_keep = key_cache[:, :, -self.window_length + self.num_heavy_tokens + num_coming :] 
-        values_to_keep = value_cache[:, :, -self.window_length + self.num_heavy_tokens + num_coming :]   # [bsz, num_heads, num_recent_tokens, head_dim] 
+        keys_to_keep = key_cache[:, :, recent_cutoff:] 
+        values_to_keep = value_cache[:, :, recent_cutoff:]   # [bsz, num_heads, num_recent_tokens, head_dim] 
 
-        keys_to_select = key_cache[:, :, : -self.window_length + self.num_heavy_tokens + num_coming] 
-        values_to_select = value_cache[:, :, : -self.window_length + self.num_heavy_tokens + num_coming] # [bsz, num_heads, num_hh + num_coming, head_dim]
+        keys_to_select = key_cache[:, :, :recent_cutoff] 
+        values_to_select = value_cache[:, :, :recent_cutoff] # [bsz, num_heads, num_hh + num_coming, head_dim]
 
         hh_mask = score_tracker.update_evict(self.window_length, self.num_heavy_tokens, num_coming, layer_idx)
         hh_mask = hh_mask.to(key_cache.device)

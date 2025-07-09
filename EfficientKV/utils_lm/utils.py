@@ -104,20 +104,21 @@ class OBCScoreTracker:
         score = self.retrieve_score(layer_idx)  # [num_heads, kv_len]
 
         # select heavy tokens (to keep)
-        score_to_select = score[:, : -window_length + num_heavy_tokens + num_coming]  # [num_heads, num_hh + num_coming]
+        recent_cutoff = -window_length + num_heavy_tokens + num_coming if num_heavy_tokens < window_length else score.shape[1]-num_coming
+        score_to_select = score[:, : recent_cutoff]  # [num_heads, num_hh + num_coming]
         _, keep_topk_idx = torch.topk(score_to_select, num_heavy_tokens, dim=-1)
         keep_topk_idx = keep_topk_idx.sort().values
         hh_mask = torch.zeros(score_to_select.shape, dtype=torch.bool, device=score_to_select.device).scatter(-1, keep_topk_idx, 1)
 
         # update score: remove evicted entries for both attn and act
-        attn_to_keep = self.all_attn_scores[layer_idx][:, -window_length + num_heavy_tokens + num_coming :]
-        attn_to_select = self.all_attn_scores[layer_idx][:, : -window_length + num_heavy_tokens + num_coming]
+        attn_to_keep = self.all_attn_scores[layer_idx][:, recent_cutoff:]
+        attn_to_select = self.all_attn_scores[layer_idx][:, :recent_cutoff]
         attn_hh = attn_to_select[hh_mask].view(-1, num_heavy_tokens)
         self.all_attn_scores[layer_idx] = torch.cat([attn_hh, attn_to_keep], dim=-1)
         
         if self.use_act:
-            act_to_keep = self.all_act_norms[layer_idx][:, -window_length + num_heavy_tokens + num_coming :]
-            act_to_select = self.all_act_norms[layer_idx][:, : -window_length + num_heavy_tokens + num_coming]
+            act_to_keep = self.all_act_norms[layer_idx][:, recent_cutoff:]
+            act_to_select = self.all_act_norms[layer_idx][:, :recent_cutoff]
             act_hh = act_to_select[hh_mask].view(-1, num_heavy_tokens)
             self.all_act_norms[layer_idx] = torch.cat([act_hh, act_to_keep], dim=-1)
 
