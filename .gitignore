@@ -113,7 +113,7 @@ ENV/
 ~$*.ppt*
 
 # data
-data
+# data
 
 #output
 output/
