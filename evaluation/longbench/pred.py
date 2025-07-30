@@ -15,7 +15,7 @@ import random
 import argparse
 
 import sys
-sys.path.append("../EfficientKV")
+sys.path.append("../../EfficientKV")
 from utils_lm.cache_utils import OBCache, OBCScoreTracker, H2OCache
 
 def parse_args(args=None):
@@ -38,6 +38,8 @@ def parse_args(args=None):
             "Meta-Llama-3.1-8B-Instruct",
         ],
     )
+    parser.add_argument("--precision", type=str, default="fp16", choices=["fp16", "bf16", "fp32"], help="Model precision")
+    parser.add_argument("--hf_cache_dir", type=str, default=None, help="Huggingface cache directory")
     parser.add_argument("--e", action="store_true", help="Evaluate on LongBench-E")
     parser.add_argument("--task", type=str, help="task name", required=True)
 
@@ -45,14 +47,11 @@ def parse_args(args=None):
     parser.add_argument("--cr", type=float, default=0.8, help="cache ratio")
 
     parser.add_argument("--num_samples", type=int, default=None, help="number of samples to predict, default is None (predict all samples)")
-
+    parser.add_argument("--save_dir", type=str, default="pred", help="directory to save predictions")
     return parser.parse_args(args)
 
 
-def get_cache(model, 
-              method,
-              cr):
-
+def get_cache(model, method, cr):
     if method == "h2o":
         past_key_values = H2OCache(model, window_ratio=cr, heavy_ratio=cr/2)
     elif method == "obc_p1":
@@ -203,10 +202,11 @@ def seed_everything(seed):
     torch.cuda.manual_seed_all(seed)
 
 
-def load_model_and_tokenizer(path, model_name, device):
-    tokenizer = AutoTokenizer.from_pretrained(path, trust_remote_code=True)
+def load_model_and_tokenizer(path, model_name, device, precision="fp16", cache_dir=None):
+    tokenizer = AutoTokenizer.from_pretrained(path, trust_remote_code=True, cache_dir=cache_dir)
     model = AutoModelForCausalLM.from_pretrained(
-        path, trust_remote_code=True, torch_dtype=torch.float16
+        path, trust_remote_code=True, attn_implementation='eager',
+        torch_dtype=torch.float16 if precision == "fp16" else torch.bfloat16 if precision == "bf16" else torch.float32, cache_dir=cache_dir
     ).to(device)
     model = model.eval()
     return model, tokenizer
@@ -219,9 +219,9 @@ if __name__ == "__main__":
     model2maxlen = json.load(open("config/model2maxlen.json", "r"))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model_name = args.model
-    # define your model
+    
     model, tokenizer = load_model_and_tokenizer(
-        model2path[model_name], model_name, device
+        model2path[model_name], model_name, device, args.precision, args.hf_cache_dir
     )
     past_key_values = get_cache(model, args.method, args.cr)
     max_length = model2maxlen[model_name]
@@ -251,32 +251,32 @@ if __name__ == "__main__":
     
     for dataset in datasets:
         if args.e:
-            if not os.path.exists("pred_e"):
-                os.makedirs("pred_e")
+            output_dir = os.path.join(args.save_dir, "pred_e")
+            os.makedirs(output_dir, exist_ok=True)
 
             data = load_dataset("THUDM/LongBench", f"{dataset}_e", split="test")
-            if not os.path.exists(f"pred_e/{model_name}"):
-                os.makedirs(f"pred_e/{model_name}")
-            out_path = f"pred_e/{model_name}/{dataset}.jsonl"
+            if not os.path.exists(f"{output_dir}/{model_name}"):
+                os.makedirs(f"{output_dir}/{model_name}")
+            out_path = f"{output_dir}/{model_name}/{dataset}.jsonl"
             if args.method != "full":
-                out_path = f"pred_e/{model_name}/{dataset}-{args.method}-cr{args.cr}.jsonl"
+                out_path = f"{output_dir}/{model_name}/{dataset}-{args.method}-cr{args.cr}.jsonl"
             else:
-                out_path = f"pred_e/{model_name}/{dataset}-full.jsonl"
+                out_path = f"{output_dir}/{model_name}/{dataset}-full.jsonl"
         else:
-            if not os.path.exists("pred"):
-                os.makedirs("pred")
+            output_dir = os.path.join(args.save_dir, "pred")
+            os.makedirs(output_dir, exist_ok=True)
 
             data = load_dataset("THUDM/LongBench", dataset, split="test")
-            if not os.path.exists(f"pred/{model_name}"):
-                os.makedirs(f"pred/{model_name}")
+            if not os.path.exists(f"{output_dir}/{model_name}"):
+                os.makedirs(f"{output_dir}/{model_name}")
             if args.method != "full":
-                out_path = f"pred/{model_name}/{dataset}-{args.method}-cr{args.cr}.jsonl"
+                out_path = f"{output_dir}/{model_name}/{dataset}-{args.method}-cr{args.cr}.jsonl"
             else:
-                out_path = f"pred/{model_name}/{dataset}-full.jsonl"
-        
+                out_path = f"{output_dir}/{model_name}/{dataset}-full.jsonl"
+
         if args.num_samples is not None:
             dataset_samples = len(data)
-            data = data.select(range(args.num_samples))
+            data = data[:args.num_samples]
             print(f"Using subset {args.num_samples}/{dataset_samples} samples for prediction on {dataset}.")
 
         prompt_format = dataset2prompt[dataset]

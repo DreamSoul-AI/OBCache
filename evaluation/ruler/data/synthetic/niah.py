@@ -55,6 +55,7 @@ parser.add_argument("--save_name", type=str, required=True, help='name of the sa
 parser.add_argument("--subset", type=str, default='validation', help='Options: validation or test')
 parser.add_argument("--tokenizer_path", type=str, required=True, help='path to the tokenizer model')
 parser.add_argument("--tokenizer_type",  type=str, default='nemo', help='[Options] nemo, hf, openai.')
+parser.add_argument("--hf_cache_dir", type=Path, default=None, help='cache directory for HF tokenizer')
 parser.add_argument("--max_seq_length", type=int, required=True, help='max sequence length including all input tokens and generated tokens.')
 parser.add_argument("--tokens_to_generate", type=int, required=True, help='expected generated token amount.')
 parser.add_argument("--num_samples", type=int, required=True, help='number of samples to generate')
@@ -77,7 +78,7 @@ np.random.seed(args.random_seed)
 args.num_needle_k = max(args.num_needle_k, args.num_needle_q)
 
 # Load Tokenizer
-TOKENIZER = select_tokenizer(args.tokenizer_type, args.tokenizer_path)
+TOKENIZER = select_tokenizer(args.tokenizer_type, args.tokenizer_path, args.hf_cache_dir)
 
 # Define Needle/Haystack Format
 needle = "One of the special magic {type_needle_v} for {key} is: {value}."

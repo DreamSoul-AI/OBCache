@@ -23,13 +23,13 @@ from tenacity import (
 ) 
 
 
-def select_tokenizer(tokenizer_type, tokenizer_path):
+def select_tokenizer(tokenizer_type, tokenizer_path, cache_dir=None):
     if tokenizer_type == 'nemo':
         return NeMoSentencePieceTokenizer(model_path=tokenizer_path)
     elif tokenizer_type == 'nemo_tiktoken':
         return NeMoTikTokenTokenizer(model_path=tokenizer_path)
     elif tokenizer_type == 'hf':
-        return HFTokenizer(model_path=tokenizer_path)
+        return HFTokenizer(model_path=tokenizer_path, cache_dir=cache_dir)
     elif tokenizer_type == 'openai':
         return OpenAITokenizer(model_path=tokenizer_path)
     elif tokenizer_type == 'gemini':
@@ -75,10 +75,10 @@ class HFTokenizer:
     """
     Tokenizer from HF models
     """
-    def __init__(self, model_path) -> None:
+    def __init__(self, model_path, cache_dir=None) -> None:
         from transformers import AutoTokenizer
-        self.tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
-    
+        self.tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True, cache_dir=cache_dir)
+
     def text_to_tokens(self, text: str) -> List[str]:
         tokens = self.tokenizer.tokenize(text)
         return tokens
