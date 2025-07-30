@@ -84,7 +84,7 @@ def llama_attention_forward(
 
         ## Simulate KV prefill eviction
         num_heavy = int(self.heavy_ratio * attn_weights.shape[-1])
-        num_recent = int(self.window_ratio * attn_weights.shape[-1]) - num_heavy
+        num_recent = int((self.window_ratio - self.heavy_ratio) * attn_weights.shape[-1])
 
         attn_weights = obc_evict_kv(
             attn_weights, num_heavy=num_heavy, num_recent=num_recent, 
@@ -158,7 +158,7 @@ def qwen2_attention_forward(
 
         ## Simulate KV prefill eviction
         num_heavy = int(self.heavy_ratio * attn_weights.shape[-1])
-        num_recent = int(self.window_ratio * attn_weights.shape[-1]) - num_heavy
+        num_recent = int((self.window_ratio - self.heavy_ratio) * attn_weights.shape[-1])
 
         attn_weights = obc_evict_kv(
             attn_weights, num_heavy=num_heavy, num_recent=num_recent, 
