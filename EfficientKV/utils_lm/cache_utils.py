@@ -1,96 +1,50 @@
 """
-Most copied from github.com/huggingface/transformers/blob/main/src/transformers/cache_utils.py
-Require transformers==4.47.0
+Inherited from Cache class in github.com/huggingface/transformers/blob/main/src/transformers/cache_utils.py
+Requires transformers==4.47.0
 Newly implemented cache functionality: 
     - SinkCache (re-implemented)
-    - H2OCache
+    - H2OCache (special case of OBCache)
     - CaMCache
+    - OBCache (our method)
 """
 
-from typing import Any, Dict, List, Optional, Tuple
 import torch
 import warnings
-
+from typing import Any, Dict, List, Optional, Tuple
 from transformers.cache_utils import Cache
-from transformers.models.llama.modeling_llama import repeat_kv
 
 from .utils import *
 
 
 class SinkCache(Cache):
-    """
-    A cache that as described in the [Attention Sinks paper](https://arxiv.org/abs/2309.17453). It allows the model to
-    generate beyond the length of its context window, without losing fluency in the conversation. As it discards past
-    tokens, the model will lose the ability to generate tokens that depend on the context that was discarded.
-
-    It stores the Key and Value states as a list of tensors, one for each layer. The expected shape for each tensor is
-    `[batch_size, num_heads, seq_len, head_dim]`.
-
-    Parameters:
-        window_length (`int`):
-            The length of the context window.
-        num_sink_tokens (`int`):
-            The number of sink tokens. See the original paper for more information.
-
-    Example:
-
-        ```python
-        >>> from transformers import AutoTokenizer, AutoModelForCausalLM, SinkCache
-
-        >>> model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen2-0.5B-Instruct")
-        >>> tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen2-0.5B-Instruct")
-
-        >>> inputs = tokenizer(text="My name is Qwen2", return_tensors="pt")
-
-        >>> # Prepare a cache class and pass it to model's forward
-        >>> past_key_values = SinkCache(window_length=256, num_sink_tokens=4)
-        >>> outputs = model(**inputs, past_key_values=past_key_values, use_cache=True)
-        >>> outputs.past_key_values # access cache filled with key/values from generation
-        SinkCache()
-        ```
-    """
-
-    is_sliding = True
-
-    def __init__(self, model, score_tracker,
-                 window_length: int = 1024, 
+    def __init__(self, model=None, score_tracker=None,
+                 num_recent_tokens: int = 1024, 
                  num_sink_tokens: int = 4, 
-                 window_ratio: float = None, 
-                 sink_ratio: float = None,
-                 streaming: bool = False) -> None:
+                 recent_ratio: float = None, 
+                 sink_ratio: float = None) -> None:
         super().__init__()
         self.key_cache: List[torch.Tensor] = []
         self.value_cache: List[torch.Tensor] = []
 
-        self.window_length = window_length
+        self.num_recent_tokens = num_recent_tokens
         self.num_sink_tokens = num_sink_tokens
 
-        if window_ratio is not None :
-            self.window_ratio = window_ratio
+        if recent_ratio is not None:
+            self.recent_ratio = recent_ratio
         if sink_ratio is not None:
             self.sink_ratio = sink_ratio
 
         self._seen_tokens = 0  # Used in `generate` to keep tally of how many tokens the cache has seen
-        self.streaming = streaming
 
     def get_seq_length(self, layer_idx: Optional[int] = 0) -> int:
         """Returns the sequence length of the cached states. A layer index can be optionally passed."""
-        # TODO: deprecate this function in favor of `cache_position`
-        # Workaround to make 'key_states.shape[-2] + past_key_value.get_seq_length(self.layer_idx)' <= window_length
         if len(self.key_cache) <= layer_idx:
             return 0
         return self.key_cache[layer_idx].shape[-2]
 
-
     def get_max_cache_shape(self) -> Optional[int]:
-        """Returns the maximum sequence length of the cache object, in case of SinkCache it is the window length."""
-        return self.window_length
-    
-
-    @property
-    def is_full(self, layer_idx: Optional[int] = 0) -> bool:
-        return self.get_seq_length(layer_idx) >= self.window_length
-
+        """Returns the maximum sequence length of the cache object, in case of H2OCache it is the window length."""
+        return self.num_recent_tokens + self.num_sink_tokens
 
     def update(
         self,
@@ -98,7 +52,6 @@ class SinkCache(Cache):
         value_states: torch.Tensor,
         layer_idx: int,
         cache_kwargs: Optional[Dict[str, Any]] = None,
-        return_evicted: bool = False
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
         Updates the cache with the new `key_states` and `value_states` for the layer `layer_idx`.
@@ -112,9 +65,6 @@ class SinkCache(Cache):
                 The index of the layer to cache the states for.
             cache_kwargs (`Dict[str, Any]`, `optional`):
                 Additional arguments for the cache subclass.
-            return_evicted (`bool`, `optional`):
-                Whether to return the evicted values. Only used for CaMCache.
-
         Return:
             A tuple containing the updated key and value states.
         """
@@ -122,113 +72,77 @@ class SinkCache(Cache):
         if layer_idx == 0:
             self._seen_tokens += num_coming
 
-        # [bsz, num_heads, seq_len, head_dim]
         if len(self.key_cache) <= layer_idx:
             ## Empty cache
-            if hasattr(self, "window_ratio") and hasattr(self, "sink_ratio"):
-                assert self.sink_ratio <= self.window_ratio, "Sink ratio should be smaller than window ratio"
-                self.window_length = int(num_coming * self.window_ratio)
+            if hasattr(self, "recent_ratio") and hasattr(self, "sink_ratio"):
+                assert self.sink_ratio <= self.recent_ratio, "Sink ratio should be smaller than recent ratio"
+                self.num_recent_tokens = int(num_coming * self.recent_ratio)
                 self.num_sink_tokens = int(num_coming * self.sink_ratio)
 
             self.key_cache.append(key_states)
             self.value_cache.append(value_states)
-
-        elif num_coming + self.get_seq_length(layer_idx) <= self.window_length:
-            ## Growing cache
+        else:
             self.key_cache[layer_idx] = torch.cat([self.key_cache[layer_idx], key_states], dim=-2)
             self.value_cache[layer_idx] = torch.cat([self.value_cache[layer_idx], value_states], dim=-2)
 
-        else:
-            ## Shifting cache (decoding eviction)
-            if not self.streaming: 
-                num_coming = 0 # in non-streaming mode, always have seq_len = cache_size + 1
-
-            outputs = self.sink_eviction(self.key_cache, self.value_cache, layer_idx, num_coming, key_states, value_states, return_evicted)
-            self.key_cache[layer_idx] = outputs["new_key_cache"]
-            self.value_cache[layer_idx] = outputs["new_value_cache"]
-
-            if return_evicted:
-                return outputs
-
         return self.key_cache[layer_idx], self.value_cache[layer_idx]
     
-
-    def sink_eviction(self,
-                      key_caches,          # key_states of all layers
-                      value_caches,        # value_states of all layers
-                      layer_idx,           # layer index
-                      num_coming=0,        # when tokens come 1 by 1, this is set to 0, otherwise it is the number of new tokens
-                      key_states=None,     # new key states
-                      value_states=None,   # new value states
-                      return_evicted=False # whether to return the evicted values (used for merging algorithms)
-                      ):
+    def evict(self, num_coming=0):
+        """ KV Cache Pruning 
+        Args: 
+            num_coming (int): Number of tokens coming in the next step.
+        """
+        seq_len = self.get_seq_length()
+        if seq_len + num_coming <= self.get_max_cache_shape():
+            return
         
-        key_cache = key_caches[layer_idx]
-        value_cache = value_caches[layer_idx]
-        recent_cutoff = -self.window_length + self.num_sink_tokens + num_coming if self.num_sink_tokens < self.window_length else key_cache.shape[2]-num_coming
+        recent_cutoff = seq_len - self.num_recent_tokens + num_coming
+        for layer_idx in range(len(self.key_cache)):
+            k = self.key_cache[layer_idx]
+            v = self.value_cache[layer_idx]
 
-        # Concatenate sink tokens, shifted & rotated tokens (if needed), and new tokens
-        keys_to_keep = key_cache[:, :, recent_cutoff:]
-        sink_keys = key_cache[:, :, : self.num_sink_tokens]
-        if return_evicted:
-            keys_to_evict = key_cache[:, :, self.num_sink_tokens : recent_cutoff]
-        key_cache = torch.cat([sink_keys, keys_to_keep, key_states], dim=-2)
-
-        values_to_keep = value_cache[:, :, recent_cutoff:]
-        sink_values = value_cache[:, :, : self.num_sink_tokens]
-        if return_evicted:
-            values_to_evict = value_cache[:, :, self.num_sink_tokens : recent_cutoff]
-        value_cache = torch.cat([sink_values, values_to_keep, value_states], dim=-2)
-
-        outputs = {
-            "new_key_cache": key_cache,
-            "new_value_cache": value_cache,
-        }
-        if return_evicted:
-            if keys_to_evict.size(-2) == 0: # a special case when cache grows to budget_size
-                outputs['evicted_key'] = None
-                outputs['evicted_value'] = None
-                outputs['evicted_score'] = None
-            else:
-                outputs['evicted_key'] = keys_to_evict
-                outputs['evicted_value'] = values_to_evict
-                if not hasattr(self, "score_tracker"):
-                    raise ValueError("No AttentionScoreTracker found. Please assign it to the SinkCache object.")
-                
-                full_attn = self.score_tracker.all_attn_scores[layer_idx]
-                outputs['evicted_score'] = full_attn[:, self.num_sink_tokens : recent_cutoff]    
-                self.score_tracker.all_attn_scores[layer_idx] = torch.cat(
-                        [full_attn[:, : self.num_sink_tokens], 
-                         full_attn[:, recent_cutoff :]], dim=-1
-                    )
-        return outputs
+            self.key_cache[layer_idx] = torch.cat(
+                [
+                    k[:, :, :self.num_sink_tokens], 
+                    k[:, :, recent_cutoff:]
+                ], dim=-2
+            )
+            self.value_cache[layer_idx] = torch.cat(
+                [
+                    v[:, :, :self.num_sink_tokens], 
+                    v[:, :, recent_cutoff:]
+                ], dim=-2
+            )
 
     def reset(self):
-
         self.key_cache.clear()
         self.value_cache.clear()
         self._seen_tokens = 0
 
+    def __repr__(self):
+        return f"SinkCache: num_recent_tokens={self.num_recent_tokens}, num_sink_tokens={self.num_sink_tokens}, " \
+               f"recent_ratio={getattr(self, 'recent_ratio', None)}, sink_ratio={getattr(self, 'sink_ratio', None)}"
 
-class H2OCache(Cache):
 
-    is_sliding = True
 
-    def __init__(self, model,
-                 score_tracker: Optional[OBCScoreTracker] = None,
-                 window_length: int=1024, 
+class OBCache(Cache):
+    def __init__(self, 
+                 model,
+                 score_tracker: OBCScoreTracker,
+                 num_recent_tokens: int=1024, 
                  num_heavy_tokens: int=256, 
-                 window_ratio: float = None, 
+                 recent_ratio: float = None, 
                  heavy_ratio: float = None,
                  streaming: bool = False) -> None:
-        super().__init__()
+        
         self.key_cache: List[torch.Tensor] = []
-        self.value_cache: List[torch.Tensor] = []        
-        self.window_length = window_length
+        self.value_cache: List[torch.Tensor] = []   
+
+        self.num_recent_tokens = num_recent_tokens
         self.num_heavy_tokens = num_heavy_tokens
 
-        if window_ratio is not None :
-            self.window_ratio = window_ratio
+        if recent_ratio is not None :
+            self.recent_ratio = recent_ratio
         if heavy_ratio is not None:
             self.heavy_ratio = heavy_ratio
     
@@ -238,162 +152,100 @@ class H2OCache(Cache):
         if not attn_hook_registered(model):
             register_attn_hooks(model)
         
-        if score_tracker is None:
-            score_tracker = OBCScoreTracker(p=1, use_hist_attn=True, use_act=False, accumulative=True)
-        
         self.score_tracker = score_tracker
-        assert self.score_tracker.accumulative and \
-                self.score_tracker.use_hist_attn and \
-                 (not self.score_tracker.use_act) and \
-                    self.score_tracker.p == 1 
 
-        
     def get_seq_length(self, layer_idx: Optional[int] = 0) -> int:
         """Returns the sequence length of the cached states. A layer index can be optionally passed."""
-        # TODO: deprecate this function in favor of `cache_position`
-        # Workaround to make 'key_states.shape[-2] + past_key_value.get_seq_length(self.layer_idx)' <= window_length
         if len(self.key_cache) <= layer_idx:
             return 0
         return self.key_cache[layer_idx].shape[-2]
 
-
     def get_max_cache_shape(self) -> Optional[int]:
         """Returns the maximum sequence length of the cache object, in case of H2OCache it is the window length."""
-        return self.window_length
+        return self.num_recent_tokens + self.num_heavy_tokens
     
-
-    @property
-    def is_full(self, layer_idx: Optional[int] = 0) -> bool:
-        return self.get_seq_length(layer_idx) >= self.window_length
-
-
     def update(
         self,
         key_states: torch.Tensor,
         value_states: torch.Tensor,
         layer_idx: int,
-        cache_kwargs: Optional[Dict[str, Any]] = None,
-        return_evicted: bool = False
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """
-        Updates the cache with the new `key_states` and `value_states` for the layer `layer_idx`.
+        cache_kwargs: Optional[Dict[str, Any]] = None
+    ):  
+        """ Cache update method called in hf's attention forward """ 
 
-        Parameters:
-            key_states (`torch.Tensor`):
-                The new key states to cache. Tensor of shape [bsz, num_heads, seq_len, head_dim]
-            value_states (`torch.Tensor`):
-                The new value states to cache. Tensor of shape [bsz, num_heads, seq_len, head_dim]
-            layer_idx (`int`):
-                The index of the layer to cache the states for.
-            cache_kwargs (`Dict[str, Any]`, `optional`):
-                Additional arguments for the cache subclass.
-            return_evicted (`bool`, `optional`):
-                Whether to return the evicted values. Only used for CaMCache.
-        Return:
-            A tuple containing the updated key and value states.
-        """
         num_coming = key_states.shape[-2]
         if layer_idx == 0:
             self._seen_tokens += num_coming
-    
+
         if len(self.key_cache) <= layer_idx:
             ## Empty cache
-            if hasattr(self, "window_ratio") and hasattr(self, "heavy_ratio"):
-                assert self.heavy_ratio <= self.window_ratio, "Heavy ratio should be smaller than window ratio"
-                self.window_length = int(num_coming * self.window_ratio)
+            if hasattr(self, "recent_ratio") and hasattr(self, "heavy_ratio"):
+                self.num_recent_tokens = int(num_coming * self.recent_ratio)
                 self.num_heavy_tokens = int(num_coming * self.heavy_ratio)
 
             self.key_cache.append(key_states)
             self.value_cache.append(value_states)
-
-        elif num_coming + self.get_seq_length(layer_idx) <= self.window_length:
-            ## Growing cache
+        else:
             self.key_cache[layer_idx] = torch.cat([self.key_cache[layer_idx], key_states], dim=-2)
             self.value_cache[layer_idx] = torch.cat([self.value_cache[layer_idx], value_states], dim=-2)
 
-        else:
-            ## Shifting cache (decoding eviction)
-            if not self.streaming: 
-                num_coming = 0 # in non-streaming mode, always have seq_len = cache_size + 1
-
-            outputs = self.hh_eviction(
-                self.key_cache, self.value_cache, self.score_tracker, layer_idx, num_coming, key_states, value_states, return_evicted
-            )
-            self.key_cache[layer_idx] = outputs["new_key_cache"]
-            self.value_cache[layer_idx] = outputs["new_value_cache"]
-
-            if return_evicted:
-                return outputs
-
+        self.score_tracker.update_act(key_states, value_states, layer_idx)
         return self.key_cache[layer_idx], self.value_cache[layer_idx]
-    
 
-    def hh_eviction(self, 
-                    key_caches,          # key_states of all layers
-                    value_caches,        # value_states of all layers
-                    score_tracker,          # AttentionScoreTracker (accumulative attention scores of all layers)
-                    layer_idx,           # layer index
-                    num_coming=0,        # when tokens come 1 by 1, this is set to 0, otherwise it is the number of new tokens
-                    key_states=None,     # new key states
-                    value_states=None,   # new value states
-                    return_evicted=False # whether to return the evicted values (used for merging algorithms)
-                    ):
+    def evict(self, num_coming=0):
+        """ KV Cache Pruning 
+        Args: 
+            num_coming (int): Number of tokens coming in the next step.
+        """
+        seq_len = self.get_seq_length()
+        if seq_len + num_coming <= self.get_max_cache_shape():
+            return
         
-        key_cache, value_cache = key_caches[layer_idx], value_caches[layer_idx]
-        recent_cutoff = -self.window_length + self.num_heavy_tokens + num_coming if self.num_heavy_tokens < self.window_length else key_cache.shape[2]-num_coming
+        recent_cutoff = seq_len - self.num_recent_tokens + num_coming
+        for layer_idx in range(len(self.key_cache)):
+            k = self.key_cache[layer_idx]
+            v = self.value_cache[layer_idx]
 
-        keys_to_keep = key_cache[:, :, recent_cutoff:]
-        values_to_keep = value_cache[:, :, recent_cutoff:]   # [bsz, num_heads, num_recent_tokens, head_dim]
+            keys_keep   = k[:, :, recent_cutoff:]     
+            values_keep = v[:, :, recent_cutoff:]
 
-        keys_to_select = key_cache[:, :, :recent_cutoff]
-        values_to_select = value_cache[:, :, :recent_cutoff] # [bsz, num_heads, num_hh + num_coming, head_dim]
+            keys_sel   = k[:, :, :recent_cutoff]
+            values_sel = v[:, :, :recent_cutoff]
 
-        if return_evicted: 
-            attn_to_select = score_tracker.all_attn_scores[layer_idx][:, :recent_cutoff]
+            hh_mask = self.score_tracker.update_evict(
+                self.num_recent_tokens,
+                self.num_heavy_tokens,
+                num_coming,
+                layer_idx
+            ).to(k.device)
 
-        hh_mask = score_tracker.update_evict(self.window_length, self.num_heavy_tokens, num_coming, layer_idx)
-        hh_mask = hh_mask.to(key_cache.device)
+            hh_keys   = keys_sel[:, hh_mask].view(
+                            k.size(0), k.size(1), self.num_heavy_tokens, k.size(-1))
+            hh_values = values_sel[:, hh_mask].view(
+                            v.size(0), v.size(1), self.num_heavy_tokens, v.size(-1))
 
-        hh_keys = keys_to_select[:, hh_mask].view(
-                keys_to_select.shape[0], keys_to_select.shape[1], self.num_heavy_tokens, keys_to_select.shape[-1]) # [bsz, num_heads, num_heavy_tokens, head_dim]
-        hh_values = values_to_select[:, hh_mask].view(
-                values_to_select.shape[0], values_to_select.shape[1], self.num_heavy_tokens, values_to_select.shape[-1])
-        
-        # Concatenate heavy tokens, shifted & rotated tokens (if needed), and new tokens
-        key_cache = torch.cat([hh_keys, keys_to_keep, key_states], dim=-2)
-        value_cache = torch.cat([hh_values, values_to_keep, value_states], dim=-2)
-
-        outputs = {
-            "new_key_cache": key_cache,
-            "new_value_cache": value_cache,
-        }
-
-        if return_evicted:
-            num_evicted = keys_to_select.shape[-2] - self.num_heavy_tokens
-            if num_evicted == 0: # a special case when cache grows to budget_size
-                outputs['evicted_key'] = None
-                outputs['evicted_value'] = None
-                outputs['evicted_score'] = None
-            else:
-                outputs['evicted_key'] = keys_to_select[:, ~hh_mask].view(
-                    keys_to_select.shape[0], -1, num_evicted, keys_to_select.shape[-1])
-                outputs['evicted_value'] = values_to_select[:, ~hh_mask].view(
-                    values_to_select.shape[0], -1, num_evicted, values_to_select.shape[-1])
-                outputs['evicted_score'] = attn_to_select[~hh_mask].view(attn_to_select.size(0), -1)
-
-        return outputs
+            self.key_cache[layer_idx] = torch.cat(
+                [hh_keys, keys_keep], dim=-2
+            )
+            self.value_cache[layer_idx] = torch.cat(
+                [hh_values, values_keep], dim=-2
+            )
     
-
     def reset(self):
-
         self.key_cache.clear()
         self.value_cache.clear()
         self._seen_tokens = 0
 
         self.score_tracker.reset()
     
+    def __repr__(self):
+        return f"OBCache: num_recent_tokens={self.num_recent_tokens}, num_heavy_tokens={self.num_heavy_tokens}, " \
+               f"recent_ratio={getattr(self, 'recent_ratio', None)}, heavy_ratio={getattr(self, 'heavy_ratio', None)}, " \
+               f"use_act={self.score_tracker.use_act}, p={self.score_tracker.p}"
+    
 
 class CaMCache(Cache):
+    ## Currently DEPRECATED
     VALID_EVICTION = ["sink", "h2o"]
     def __init__(self, 
                  model, 
@@ -520,153 +372,4 @@ class CaMCache(Cache):
 
     def reset(self):
         self.evict_fn.reset()
-        self.score_tracker.reset()
-
-
-
-class OBCache(Cache):
-
-    is_sliding = True
-
-    def __init__(self, model,
-                 score_tracker: OBCScoreTracker,
-                 window_length: int=1024, 
-                 num_heavy_tokens: int=256, 
-                 window_ratio: float = None, 
-                 heavy_ratio: float = None,
-                 streaming: bool = False) -> None:
-        
-        self.key_cache: List[torch.Tensor] = []
-        self.value_cache: List[torch.Tensor] = []        
-        self.window_length = window_length
-        self.num_heavy_tokens = num_heavy_tokens
-
-        if window_ratio is not None :
-            self.window_ratio = window_ratio
-        if heavy_ratio is not None:
-            self.heavy_ratio = heavy_ratio
-    
-        self._seen_tokens = 0  # Used in `generate` to keep tally of how many tokens the cache has seen
-        self.streaming = streaming
-        
-        if not attn_hook_registered(model):
-            register_attn_hooks(model)
-        
-        self.score_tracker = score_tracker
-
-    def get_seq_length(self, layer_idx: Optional[int] = 0) -> int:
-        """Returns the sequence length of the cached states. A layer index can be optionally passed."""
-        # TODO: deprecate this function in favor of `cache_position`
-        # Workaround to make 'key_states.shape[-2] + past_key_value.get_seq_length(self.layer_idx)' <= window_length
-        if len(self.key_cache) <= layer_idx:
-            return 0
-        return self.key_cache[layer_idx].shape[-2]
-
-    def get_max_cache_shape(self) -> Optional[int]:
-        """Returns the maximum sequence length of the cache object, in case of H2OCache it is the window length."""
-        return self.window_length
-    
-    @property
-    def is_full(self, layer_idx: Optional[int] = 0) -> bool:
-        return self.get_seq_length(layer_idx) >= self.window_length
-    
-    def update(
-        self,
-        key_states: torch.Tensor,
-        value_states: torch.Tensor,
-        layer_idx: int,
-        cache_kwargs: Optional[Dict[str, Any]] = None,
-        return_evicted: bool = False
-    ):
-        
-        num_coming = key_states.shape[-2]
-        if layer_idx == 0:
-            self._seen_tokens += num_coming
-    
-        if len(self.key_cache) <= layer_idx:
-            ## Empty cache
-            if hasattr(self, "window_ratio") and hasattr(self, "heavy_ratio"):
-                assert self.heavy_ratio <= self.window_ratio, "Heavy ratio should be smaller than window ratio"
-                self.window_length = int(num_coming * self.window_ratio)
-                self.num_heavy_tokens = int(num_coming * self.heavy_ratio)
-
-            self.key_cache.append(key_states)
-            self.value_cache.append(value_states)
-
-        elif num_coming + self.get_seq_length(layer_idx) <= self.window_length:
-            ## Growing cache
-            self.key_cache[layer_idx] = torch.cat([self.key_cache[layer_idx], key_states], dim=-2)
-            self.value_cache[layer_idx] = torch.cat([self.value_cache[layer_idx], value_states], dim=-2)
-
-        else:
-            ## Shifting cache (decoding eviction)
-            if not self.streaming: 
-                num_coming = 0 # in non-streaming mode, always have seq_len = cache_size + 1
-
-            outputs = self.obc_eviction(
-                self.key_cache, self.value_cache, self.score_tracker, layer_idx, num_coming, key_states, value_states, return_evicted
-            )
-            self.key_cache[layer_idx] = outputs["new_key_cache"]
-            self.value_cache[layer_idx] = outputs["new_value_cache"]
-
-        # update key/value activation norms
-        self.score_tracker.update_act(key_states, value_states, layer_idx)
-        return self.key_cache[layer_idx], self.value_cache[layer_idx]
-
-    def obc_eviction(self, 
-                     key_caches,          # key_states of all layers
-                     value_caches,        # value_states of all layers
-                     score_tracker,       # ScoreTracker
-                     layer_idx,           # layer index
-                     num_coming=0,        # when tokens come 1 by 1, this is set to 0, otherwise it is the number of new tokens
-                     key_states=None,     # new key states
-                     value_states=None,   # new value states
-                     return_evicted=False # whether to return the evicted values (used for merging algorithms)
-                     ):
-        
-        key_cache, value_cache = key_caches[layer_idx], value_caches[layer_idx]
-        recent_cutoff = -self.window_length + self.num_heavy_tokens + num_coming if self.num_heavy_tokens < self.window_length else key_cache.shape[2]-num_coming
-
-        keys_to_keep = key_cache[:, :, recent_cutoff:] 
-        values_to_keep = value_cache[:, :, recent_cutoff:]   # [bsz, num_heads, num_recent_tokens, head_dim] 
-
-        keys_to_select = key_cache[:, :, :recent_cutoff] 
-        values_to_select = value_cache[:, :, :recent_cutoff] # [bsz, num_heads, num_hh + num_coming, head_dim]
-
-        hh_mask = score_tracker.update_evict(self.window_length, self.num_heavy_tokens, num_coming, layer_idx)
-        hh_mask = hh_mask.to(key_cache.device)
-
-        hh_keys = keys_to_select[:, hh_mask].view(
-                keys_to_select.shape[0], keys_to_select.shape[1], self.num_heavy_tokens, keys_to_select.shape[-1]) # [bsz, num_heads, num_heavy_tokens, head_dim]
-        hh_values = values_to_select[:, hh_mask].view(
-                values_to_select.shape[0], values_to_select.shape[1], self.num_heavy_tokens, values_to_select.shape[-1])
-        
-        # Concatenate heavy tokens, shifted & rotated tokens (if needed), and new tokens
-        key_cache = torch.cat([hh_keys, keys_to_keep, key_states], dim=-2)
-        value_cache = torch.cat([hh_values, values_to_keep, value_states], dim=-2)
-
-        outputs = {
-            "new_key_cache": key_cache,
-            "new_value_cache": value_cache,
-        }
-
-        if return_evicted:
-            num_evicted = keys_to_select.shape[-2] - self.num_heavy_tokens
-            if num_evicted == 0: # a special case when cache grows to budget_size
-                outputs['evicted_key'] = None
-                outputs['evicted_value'] = None
-                outputs['evicted_score'] = None
-            else:
-                outputs['evicted_key'] = keys_to_select[:, ~hh_mask].view(
-                    keys_to_select.shape[0], -1, num_evicted, keys_to_select.shape[-1])
-                outputs['evicted_value'] = values_to_select[:, ~hh_mask].view(
-                    values_to_select.shape[0], -1, num_evicted, values_to_select.shape[-1])
-        return outputs
-    
-    def reset(self):
-
-        self.key_cache.clear()
-        self.value_cache.clear()
-        self._seen_tokens = 0
-
         self.score_tracker.reset()

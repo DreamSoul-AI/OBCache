@@ -1,121 +1,77 @@
-import random, yaml, json, argparse
+import random
 import torch
-import types
-
 import numpy as np
 
 from transformers import AutoTokenizer, AutoModelForCausalLM
 
-from streaming_attention import *
 from utils_lm.cache_utils import *
-from utils_lm.utils import OBCScoreTracker
 
 
-cache_maps = {
-    "sink-cache": SinkCache,
-    "recent-cache": SinkCache,
-    "h2o-cache": H2OCache,
-    "cam-cache": CaMCache,
-    "ob-cache": OBCache
-}
+def load_model_and_tokenizer( 
+                model_name_or_path,
+                precision="fp16",
+                hf_cache_dir=None
+                ):
 
-model_path_maps = {
-    "llama": "../../../../Models/Llama-2-7b-chat-hf",
-    "qwen2": "../../../../Models/Qwen2-0.5B-Instruct",
-}
+    tokenizer = AutoTokenizer.from_pretrained(model_name_or_path, trust_remote_code=True, cache_dir=hf_cache_dir)
+    model = AutoModelForCausalLM.from_pretrained(model_name_or_path, 
+                                                 attn_implementation="eager",
+                                                 torch_dtype=torch.float16 if precision == "fp16" else torch.bfloat16 if precision == "bf16" else torch.float32,
+                                                 trust_remote_code=True,
+                                                 cache_dir=hf_cache_dir)
 
-
-def make_cache_config(args):
-    cache_config = {
-        "cache_type": args.cache_type,
-        "cache_params": {
-            "window_length": args.cache_budget_num,
-            "window_ratio": args.cache_budget_ratio,
-        }
-    }
-
-    if args.cache_type in ["ob-cache", "h2o-cache", "cam-cache"]:
-        cache_config["cache_params"]["num_heavy_tokens"] = args.special_token_num
-        cache_config["cache_params"]["heavy_ratio"] = args.special_token_ratio
-
-    elif args.cache_type in ["sink-cache", "recent-cache"]:
-        cache_config["cache_params"]["num_sink_tokens"] = args.special_token_num if args.cache_type == "sink-cache" else 0
-        cache_config["cache_params"]["sink_ratio"] = args.special_token_ratio if args.cache_type == "sink-cache" else 0.0
-
-    if args.cache_type == "ob-cache":
-        cache_config["cache_params"]["score_tracker"] = {
-            "p": args.p,
-            "use_act": True
-        }
-    if args.cache_type == "cam-cache":
-        cache_config["cache_params"]["m"] = 32
-        cache_config["cache_params"]["evict_method"] = "h2o"
-    
-    return cache_config
+    return model, tokenizer
 
 
-def load_models(model_name, 
-                cache_config_path="",
-                cache_config=None,
-                streaming=False):
+def load_kv_cache(
+    model,
+    method,
+    num_recent_tokens: int = 1024,
+    num_special_tokens: int = 1024,
+    recent_ratio: float = None,
+    special_ratio: float = None,
+):
+    if method == 'sink':
+        past_key_values = SinkCache(num_recent_tokens=num_recent_tokens,
+                                   num_sink_tokens=num_special_tokens,
+                                   recent_ratio=recent_ratio,
+                                   sink_ratio=special_ratio)
+    elif method == 'h2o':
+        score_tracker = OBCScoreTracker(p=1, use_act=False)
+        past_key_values = OBCache(model,
+                                  score_tracker,
+                                  num_recent_tokens=num_recent_tokens,
+                                  num_heavy_tokens=num_special_tokens,
+                                  recent_ratio=recent_ratio,
+                                  heavy_ratio=special_ratio)
+    elif method == 'cam':
+        score_tracker = OBCScoreTracker(p=1, use_act=False, use_hist_attn=False)
+        past_key_values = CaMCache(model,
+                                   score_tracker,
+                                   m=32,
+                                   evict_method='sink',
+                                   num_recent_tokens=num_recent_tokens,
+                                   num_sink_tokens=num_special_tokens,)
+    elif method == 'obc_p1':
+        score_tracker = OBCScoreTracker(p=1, use_act=True)
+        past_key_values = OBCache(model,
+                                  score_tracker,
+                                  num_recent_tokens=num_recent_tokens,
+                                  num_heavy_tokens=num_special_tokens,
+                                  recent_ratio=recent_ratio,
+                                  heavy_ratio=special_ratio)
+    elif method == 'obc_p2':
+        score_tracker = OBCScoreTracker(p=2, use_act=True)
+        past_key_values = OBCache(model,
+                                  score_tracker,
+                                  num_recent_tokens=num_recent_tokens,
+                                  num_heavy_tokens=num_special_tokens,
+                                  recent_ratio=recent_ratio,
+                                  heavy_ratio=special_ratio)
+    elif method == 'full':
+        past_key_values = None
 
-    # load model
-    pretrained_model_name_or_path = model_path_maps.get(model_name, model_name)
-    model = AutoModelForCausalLM.from_pretrained(pretrained_model_name_or_path, attn_implementation="eager")
-    tokenizer = AutoTokenizer.from_pretrained(pretrained_model_name_or_path)
-    
-    if streaming:
-        replace_attn_fwd(model, model_name)
-        print("Position Rolling Enabeled for Streaming Attention")
-
-    # init cache algorithm
-    if cache_config is None:
-        cache_config = read_yaml(cache_config_path)
-    cache_type = cache_config["cache_type"]
-    cache_params = cache_config["cache_params"]
-    if 'score_tracker' in cache_params:
-        score_tracker = OBCScoreTracker(**cache_params['score_tracker'])
-        cache_params.pop('score_tracker')
-    else:
-        score_tracker = None
-
-    past_key_values = cache_maps[cache_type](model=model, score_tracker=score_tracker, **cache_params)
-    print(f"Cache [{cache_type}] initialized with params:\n  {cache_params}\n")
-
-    return model, tokenizer, past_key_values
-
-
-def replace_attn_fwd(model, model_name):
-    for name, module in reversed(model._modules.items()):
-        if len(list(module.children())) > 0:
-            replace_attn_fwd(module, model_name)
-
-        if isinstance(module, hf_attention_maps[model_name]):
-            model._modules[name].forward = types.MethodType(
-                modified_attention_maps[model_name], model._modules[name]
-            )
-
-
-def dict2namespace(config):
-    namespace = argparse.Namespace()
-    for key, value in config.items():
-        if isinstance(value, dict):
-            new_value = dict2namespace(value)
-        else:
-            new_value = value
-        setattr(namespace, key, new_value)
-    return namespace
-
-
-def namespace2dict(config):
-    return vars(config)
-
-
-def read_yaml(pth):
-    with open(pth, 'r') as f:
-        config = yaml.safe_load(f)
-    return config
-
+    return past_key_values
 
 def seed_everything(seed):
     random.seed(seed) 

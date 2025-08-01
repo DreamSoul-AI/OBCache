@@ -1,6 +1,0 @@
-cache_type: sink-cache
-cache_params:
-  window_length: 256
-  num_sink_tokens: 4
-  window_ratio: null  
-  sink_ratio: null

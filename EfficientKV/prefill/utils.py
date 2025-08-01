@@ -3,7 +3,7 @@ import types
 from transformers.models.qwen2.modeling_qwen2 import Qwen2Attention
 from transformers.models.llama.modeling_llama import LlamaAttention
 
-from .llama_attention import (
+from .llama import (
     llama_attention_forward,
     qwen2_attention_forward
 )

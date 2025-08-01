@@ -40,21 +40,23 @@ def llama_attention_forward(
         key_states = key_states.view(bsz, q_len, -1, self.head_dim).transpose(1, 2)
         value_states = value_states.view(bsz, q_len, -1, self.head_dim).transpose(1, 2)
 
-
-        if past_key_value.is_full:
-            position_ids -= q_len # query position is [budget-q_len, ..., budget-1]
         cos, sin = self.rotary_emb(value_states, position_ids)
         query_states = apply_rotary_pos_emb_single(query_states, cos, sin)
-
+        kv_len = q_len
+        if past_key_value is not None:
+            kv_len += past_key_value.get_seq_length(self.layer_idx)
         if past_key_value is not None:
             # sin and cos are specific to RoPE models; cache_position needed for the static cache
             cache_kwargs = {"sin": sin, "cos": cos, "cache_position": cache_position}
             key_states, value_states = past_key_value.update(key_states, value_states, self.layer_idx, cache_kwargs)
 
-        # key position is shifted [0, ..., budget-1]
-        shifted_position_ids = torch.arange(past_key_value.get_seq_length(), device=position_ids.device).unsqueeze(0)
+        # key position is shifted [0, ..., kv_len-1]
+        shifted_position_ids = torch.arange(kv_len, device=position_ids.device).unsqueeze(0)
         cos, sin = self.rotary_emb(value_states, shifted_position_ids)
         key_states = apply_rotary_pos_emb_single(key_states, cos, sin)
+        if self.layer_idx == 0:
+            print("q position_ids", position_ids)
+            print("k position_ids", shifted_position_ids)
 
 
         # repeat k/v heads if n_kv_heads < n_heads
@@ -109,23 +111,22 @@ def qwen2_attention_forward(
         key_states = key_states.view(bsz, q_len, -1, self.head_dim).transpose(1, 2)
         value_states = value_states.view(bsz, q_len, -1, self.head_dim).transpose(1, 2)
 
-
-        if past_key_value.is_full:
-            position_ids -= q_len # query position is [budget-q_len, ..., budget-1]
         cos, sin = self.rotary_emb(value_states, position_ids)
         query_states = apply_rotary_pos_emb_single(query_states, cos, sin)
-        # key_states = apply_rotary_pos_emb_single(key_states, cos, sin)
+        
+        kv_len = q_len
+        if past_key_value is not None:
+            kv_len += past_key_value.get_seq_length(self.layer_idx)
 
         if past_key_value is not None:
             cache_kwargs = {"sin": sin, "cos": cos, "cache_position": cache_position}  # Specific to RoPE models
             key_states, value_states = past_key_value.update(key_states, value_states, self.layer_idx, cache_kwargs)
 
-
-        # key position is shifted [0, ..., budget-1]
-        shifted_position_ids = torch.arange(past_key_value.get_seq_length(), device=position_ids.device).unsqueeze(0)
+        # key position is shifted [0, ..., kv_len-1]
+        shifted_position_ids = torch.arange(kv_len, device=position_ids.device).unsqueeze(0)
         cos, sin = self.rotary_emb(value_states, shifted_position_ids)
         key_states = apply_rotary_pos_emb_single(key_states, cos, sin)
-
+        
 
         # repeat k/v heads if n_kv_heads < n_heads
         key_states = repeat_kv(key_states, self.num_key_value_groups)

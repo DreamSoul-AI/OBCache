@@ -1,8 +1,0 @@
-cache_type: cam-cache
-cache_params:
-  m: 32
-  evict_method: h2o
-  window_length: 256
-  num_heavy_tokens: 128
-  window_ratio: null
-  heavy_ratio: null

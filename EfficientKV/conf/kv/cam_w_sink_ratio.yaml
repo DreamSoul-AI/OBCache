@@ -1,8 +1,0 @@
-cache_type: cam-cache
-cache_params:
-  m: 32
-  evict_method: sink
-  window_length: 256 
-  num_sink_tokens: 4
-  window_ratio: 0.3
-  sink_ratio: 0.15
