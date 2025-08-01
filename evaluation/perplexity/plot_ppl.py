@@ -22,29 +22,36 @@ def plot_ppl(ppl_exp_path, ppl_exps=None, save_path=None):
     plt.figure(figsize=(20, 10))
     if ppl_exps is None:
         ppl_exps = [f for f in os.listdir(ppl_exp_path) if os.path.isdir(os.path.join(ppl_exp_path, f))]
+
     for ppl_exp in ppl_exps:
         exp_trials = [f for f in os.listdir(os.path.join(ppl_exp_path, ppl_exp)) if f.endswith('.txt')]
         nll_values_trial = []
+        ppl_values_trial = []
         for trial in exp_trials:
             trial_path = os.path.join(ppl_exp_path, ppl_exp, trial)
             nll_values = load_ppl_data(trial_path)
             acc_nll_values = np.cumsum(nll_values) / np.arange(1, len(nll_values) + 1) 
+            acc_ppl_values = np.exp(acc_nll_values)
             nll_values_trial.append(acc_nll_values)
+            ppl_values_trial.append(acc_ppl_values)
 
         nll_values_trial = np.array(nll_values_trial)
+        ppl_values_trial = np.array(ppl_values_trial)
         mean_nll = np.mean(nll_values_trial, axis=0)
-        std_nll = np.std(nll_values_trial, axis=0)
+        mean_ppl = np.mean(ppl_values_trial, axis=0)
+        # std_nll = np.std(nll_values_trial, axis=0)
         token_indices = list(range(1, len(nll_values)+1))
 
-        plt.plot(token_indices, mean_nll, label=f"{ppl_exp}(mean of {len(exp_trials)} trials)", linestyle='--' if 'h2o' in ppl_exp else '-')
+        # plt.plot(token_indices, mean_nll, label=f"{ppl_exp}(mean of {len(exp_trials)} trials)", linestyle='--' if 'h2o' in ppl_exp else '-')
+        plt.plot(token_indices, mean_ppl, label=f"{ppl_exp} PPL (mean of {len(exp_trials)} trials)", linestyle='--' if 'h2o' in ppl_exp else '-')
         # plt.fill_between(token_indices, mean_nll - std_nll, mean_nll + std_nll, alpha=0.2)
 
 
-    plt.vlines(x=256, linestyles='--', ymin=2, ymax=3.5)
-    plt.ylim(2, 3.5)
+    plt.vlines(x=256, linestyles='--', ymin=15, ymax=25)
+    plt.ylim(15, 25)
     plt.xlabel('Decoding time step $t$')
-    plt.ylabel('NLL averaged up to time-step $t$')
-    plt.title(f'llama3-8b-instruct WikiText2 Perplexity Evaluation')
+    plt.ylabel('PPL averaged up to time-step $t$')
+    plt.title(f'WikiText2 Perplexity Evaluation')
     plt.legend()
     plt.grid()
     if not save_path:
@@ -60,7 +67,7 @@ if __name__ == "__main__":
     import sys
 
     ppl_exp_path = sys.argv[1]
-    ppl_exps = sys.argv[2:]
+    ppl_exps = sys.argv[2:] if len(sys.argv) > 2 else None
 
     plot_ppl(ppl_exp_path, ppl_exps)
 

@@ -1,9 +1,9 @@
-ROOT_DIR=../../../outputs/exp_niah
+ROOT_DIR=../exp_niah
 
 # MODEL_NAME=Qwen2-0.5B-Instruct
 # MODEL_PATH=../../../../../Models/Qwen2-0.5B-Instruct
-MODEL_NAME=Llama-2-7b-chat-hf
-MODEL_PATH=meta-llama/Llama-2-7b-chat-hf
+MODEL_NAME=Meta-Llama-3-8B-Instruct
+MODEL_PATH=meta-llama/Meta-Llama-3-8B-Instruct
 CACHE_DIR=../../../llm_ckpts
 
 MAX_SEQ_LEN=1024
@@ -13,10 +13,10 @@ RESULTS_DIR="$ROOT_DIR/$MODEL_NAME/$MAX_SEQ_LEN"
 DATA_DIR="$RESULTS_DIR/data"
 PRED_DIR="$RESULTS_DIR/pred"
 
-NUM_SAMPLES=250
+NUM_SAMPLES=500
 
 CRS=(0.4 0.6 0.8)
-METHODS=(h2o obc_p1 obc_p2)
+METHODS=(h2o obc_p2 obc_p1)
 
 python data/synthetic/niah.py \
     --save_dir=$DATA_DIR \
@@ -45,7 +45,7 @@ for cr in ${CRS[@]}; do
             --save_dir $PRED_DIR \
             --model_name_or_path $MODEL_PATH \
             --hf_cache_dir $CACHE_DIR \
-            --precision fp16 \
+            --precision fp32 \
             --cache_type $method \
             --cache_ratio $cr
     done

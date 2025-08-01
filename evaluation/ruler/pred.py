@@ -21,7 +21,7 @@ def process(
     prompt,
     tokens_to_generate: int = 128,
 ):  
-    prompt = tokenizer.apply_chat_template([
+    prompt = lm_generator.tokenizer.apply_chat_template([
                 {"role": "system", "content": "You are a helpful assistant."},
                 {"role": "user", "content": prompt},
             ], tokenize=False, add_generation_prompt=True)
