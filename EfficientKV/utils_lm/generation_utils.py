@@ -77,10 +77,10 @@ class LMGenerator:
         generated_ids = [pred_token_idx.item()]
         for step in range(1, max_gen_length):
             # in transformers v.4.47 position_ids is kv_len: need to manually pass position_ids
-            position_ids = torch.tensor([[prompt_len]]) \
-                if not position_rolling else None
-            
-            outputs = self.model(input_ids=pred_token_idx, 
+            position_ids = torch.tensor([[prompt_len]], device=self.model.device, 
+                                         dtype=torch.long) if not position_rolling else None
+
+            outputs = self.model(input_ids=pred_token_idx.to(self.model.device), 
                                  position_ids=position_ids, 
                                  past_key_values=past_key_values, 
                                  output_attentions=True)
