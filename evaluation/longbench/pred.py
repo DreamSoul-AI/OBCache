@@ -16,7 +16,11 @@ import argparse
 
 import sys
 sys.path.append("../../EfficientKV")
-from utils_lm.cache_utils import OBCache, OBCScoreTracker, H2OCache
+from utils_lm.cache_utils import *
+from utils_lm.generation_utils import LMGenerator
+from position_shift.utils import enable_position_shift
+from utils import load_model_and_tokenizer, load_kv_cache, seed_everything
+
 
 def parse_args(args=None):
     parser = argparse.ArgumentParser()
@@ -43,25 +47,12 @@ def parse_args(args=None):
     parser.add_argument("--e", action="store_true", help="Evaluate on LongBench-E")
     parser.add_argument("--task", type=str, help="task name", required=True)
 
-    parser.add_argument("--method", type=str, required=True, choices=["h2o", "obc_p1", "obc_p2", "full"])
-    parser.add_argument("--cr", type=float, default=0.8, help="cache ratio")
+    parser.add_argument("--cache_type", type=str, required=True, choices=["h2o", "obc_p1", "obc_p2", "full"])
+    parser.add_argument("--cache_ratio", type=float, default=0.8, help="cache ratio")
 
     parser.add_argument("--num_samples", type=int, default=None, help="number of samples to predict, default is None (predict all samples)")
     parser.add_argument("--save_dir", type=str, default="pred", help="directory to save predictions")
     return parser.parse_args(args)
-
-
-def get_cache(model, method, cr):
-    if method == "h2o":
-        past_key_values = H2OCache(model, window_ratio=cr, heavy_ratio=cr/2)
-    elif method == "obc_p1":
-        past_key_values = OBCache(model, score_tracker=OBCScoreTracker(p=1), window_ratio=cr, heavy_ratio=cr/2)
-    elif method == "obc_p2":
-        past_key_values = OBCache(model, score_tracker=OBCScoreTracker(p=2), window_ratio=cr, heavy_ratio=cr/2)
-    elif method == "full":
-        past_key_values = None
-
-    return past_key_values
 
 
 # This is the customized building prompt for chat models
@@ -148,34 +139,41 @@ def get_pred(
             ]:  # chat models are better off without build prompts on these tasks
                 prompt = build_chat(tokenizer, prompt, model_name)
 
-            if "chatglm3" in model_name:
-                input = prompt.to(device)
-            else:
-                input = tokenizer(prompt, truncation=False, return_tensors="pt").to(device)
+            # if "chatglm3" in model_name:
+            #     input = prompt.to(device)
+            # else:
+            #     input = tokenizer(prompt, truncation=False, return_tensors="pt").to(device)
 
-            context_length = input.input_ids.shape[-1]
+            # context_length = input.input_ids.shape[-1]
 
             if (
                 dataset == "samsum"
             ):  # prevent illegal output on samsum (model endlessly repeat "\nDialogue"), might be a prompting issue
                 assert False
             else:
-                with torch.no_grad():
-                    output = model.generate(
-                        **input,
-                        max_new_tokens=max_gen,
-                        num_beams=1,
-                        do_sample=False,
-                        temperature=1.0,
-                        past_key_values=past_key_values,
-                        use_cache=True,
-                        return_dict_in_generate=True,
-                        output_attentions=True,
-                    )[0]
-                    if past_key_values is not None:
-                        past_key_values.reset()
+                # with torch.no_grad():
+                #     output = model.generate(
+                #         **input,
+                #         max_new_tokens=max_gen,
+                #         num_beams=1,
+                #         do_sample=False,
+                #         temperature=1.0,
+                #         past_key_values=past_key_values,
+                #         use_cache=True,
+                #         return_dict_in_generate=True,
+                #         output_attentions=True,
+                #     )[0]
+                lm_generator = LMGenerator(model, tokenizer)
+                outputs = lm_generator.generate(
+                            prompt, 
+                            past_key_values,
+                            max_gen_length=max_gen,
+                            do_sample=False)
+                pred = outputs.generated_text
+                if past_key_values is not None:
+                    past_key_values.reset()
 
-            pred = tokenizer.decode(output[0][context_length:], skip_special_tokens=True)
+            # pred = tokenizer.decode(output[0][context_length:], skip_special_tokens=True)
             pred = post_process(pred, model_name)
             
             result = {
@@ -190,16 +188,6 @@ def get_pred(
 
             preds.append(result)
     return preds
-
-
-def seed_everything(seed):
-    torch.manual_seed(seed)
-    torch.cuda.manual_seed(seed)
-    np.random.seed(seed)
-    random.seed(seed)
-    torch.backends.cudnn.benchmark = False
-    torch.backends.cudnn.deterministic = True
-    torch.cuda.manual_seed_all(seed)
 
 
 def load_model_and_tokenizer(path, model_name, device, precision="fp16", cache_dir=None):
@@ -223,7 +211,14 @@ if __name__ == "__main__":
     model, tokenizer = load_model_and_tokenizer(
         model2path[model_name], model_name, device, args.precision, args.hf_cache_dir
     )
-    past_key_values = get_cache(model, args.method, args.cr)
+    # enable_position_shift(model, model_name="llama" if "llama" in args.model_name.lower() else "qwen2")
+    # print("Position rolling enabled")
+    past_key_values = load_kv_cache(model, args.cache_type, 
+                                    recent_ratio=args.cache_ratio/2,
+                                    special_ratio=args.cache_ratio/2)
+    print("Model, tokenizer, cache algorithm loaded")
+    print("Cache: ", past_key_values)
+    
     max_length = model2maxlen[model_name]
     if args.e:
         datasets = [

@@ -14,13 +14,13 @@ do
         --model ${model} --task ${task} --num_samples ${num_samples} \
         --save_dir ${SAVE_DIR} \
         --hf_cache_dir ${hf_cache_dir} --precision fp16 \
-        --method full 
+        --cache_type full 
 
     for cr in "${CRS[@]}"; do
         for method in "${METHODS[@]}"; do
             python -u pred.py \
                 --model ${model} --task ${task} --num_samples ${num_samples} \
-                --method ${method} --cr ${cr} --hf_cache_dir ${hf_cache_dir} --precision fp16 \
+                --cache_type ${method} --cache_ratio ${cr} --hf_cache_dir ${hf_cache_dir} --precision fp16 \
                 --save_dir ${SAVE_DIR}
         done
     done

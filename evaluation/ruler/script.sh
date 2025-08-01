@@ -1,5 +1,7 @@
 ROOT_DIR=../../../outputs/exp_niah
 
+# MODEL_NAME=Qwen2-0.5B-Instruct
+# MODEL_PATH=../../../../../Models/Qwen2-0.5B-Instruct
 MODEL_NAME=Llama-2-7b-chat-hf
 MODEL_PATH=meta-llama/Llama-2-7b-chat-hf
 CACHE_DIR=../../../llm_ckpts
@@ -11,7 +13,7 @@ RESULTS_DIR="$ROOT_DIR/$MODEL_NAME/$MAX_SEQ_LEN"
 DATA_DIR="$RESULTS_DIR/data"
 PRED_DIR="$RESULTS_DIR/pred"
 
-NUM_SAMPLES=500
+NUM_SAMPLES=250
 
 CRS=(0.4 0.6 0.8)
 METHODS=(h2o obc_p1 obc_p2)
@@ -34,7 +36,7 @@ python pred.py \
     --model_name_or_path $MODEL_PATH \
     --hf_cache_dir $CACHE_DIR \
     --precision fp16 \
-    --method full 
+    --cache_type full 
 
 for cr in ${CRS[@]}; do
     for method in ${METHODS[@]}; do
@@ -44,8 +46,8 @@ for cr in ${CRS[@]}; do
             --model_name_or_path $MODEL_PATH \
             --hf_cache_dir $CACHE_DIR \
             --precision fp16 \
-            --method $method \
-            --cr $cr
+            --cache_type $method \
+            --cache_ratio $cr
     done
 done 
 
