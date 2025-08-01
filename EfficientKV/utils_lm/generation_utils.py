@@ -68,16 +68,17 @@ class LMGenerator:
         outputs = self.model(input_ids=input_ids, 
                              past_key_values=past_key_values, 
                              output_attentions=True)
-        first_token_idx = self._decode_next_from_logits(logits=outputs.logits[:, -1, :], **gen_kwargs)
+        pred_token_idx = self._decode_next_from_logits(logits=outputs.logits[:, -1, :], **gen_kwargs)
         if past_key_values is not None:
             past_key_values.evict()
         
 
         # 2. Decoding
-        generated_ids = [first_token_idx.item()]
+        generated_ids = [pred_token_idx.item()]
         for step in range(1, max_gen_length):
             # in transformers v.4.47 position_ids is kv_len: need to manually pass position_ids
-            position_ids = torch.tensor([[prompt_len]]) if not position_rolling else None
+            position_ids = torch.tensor([[prompt_len]]) \
+                if not position_rolling else None
             
             outputs = self.model(input_ids=pred_token_idx, 
                                  position_ids=position_ids, 
@@ -90,6 +91,9 @@ class LMGenerator:
 
             if pred_token_idx in [self.tokenizer.eos_token_id, self.tokenizer.pad_token_id] and (step >= min_gen_length):
                 break 
+
+            if position_ids is not None:
+                prompt_len += 1
 
         generated_text = self.tokenizer.decode(generated_ids, skip_special_tokens=True).strip()
         return LMGenerationOutput(

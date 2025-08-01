@@ -54,10 +54,6 @@ def llama_attention_forward(
         shifted_position_ids = torch.arange(kv_len, device=position_ids.device).unsqueeze(0)
         cos, sin = self.rotary_emb(value_states, shifted_position_ids)
         key_states = apply_rotary_pos_emb_single(key_states, cos, sin)
-        if self.layer_idx == 0:
-            print("q position_ids", position_ids)
-            print("k position_ids", shifted_position_ids)
-
 
         # repeat k/v heads if n_kv_heads < n_heads
         key_states = repeat_kv(key_states, self.num_key_value_groups)
