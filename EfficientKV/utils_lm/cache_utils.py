@@ -127,13 +127,11 @@ class SinkCache(Cache):
 
 class OBCache(Cache):
     def __init__(self, 
-                 model,
                  score_tracker: OBCScoreTracker,
                  num_recent_tokens: int=1024, 
                  num_heavy_tokens: int=256, 
                  recent_ratio: float = None, 
-                 heavy_ratio: float = None,
-                 streaming: bool = False) -> None:
+                 heavy_ratio: float = None) -> None:
         
         self.key_cache: List[torch.Tensor] = []
         self.value_cache: List[torch.Tensor] = []   
@@ -147,11 +145,6 @@ class OBCache(Cache):
             self.heavy_ratio = heavy_ratio
     
         self._seen_tokens = 0  # Used in `generate` to keep tally of how many tokens the cache has seen
-        self.streaming = streaming
-        
-        if not attn_hook_registered(model):
-            register_attn_hooks(model)
-        
         self.score_tracker = score_tracker
 
     def get_seq_length(self, layer_idx: Optional[int] = 0) -> int:
@@ -189,47 +182,46 @@ class OBCache(Cache):
             self.key_cache[layer_idx] = torch.cat([self.key_cache[layer_idx], key_states], dim=-2)
             self.value_cache[layer_idx] = torch.cat([self.value_cache[layer_idx], value_states], dim=-2)
 
-        self.score_tracker.update_act(key_states, value_states, layer_idx)
         return self.key_cache[layer_idx], self.value_cache[layer_idx]
 
-    def evict(self, num_coming=0):
+    def evict(self, layer_idx, num_coming=0):
         """ KV Cache Pruning 
         Args: 
             num_coming (int): Number of tokens coming in the next step.
         """
-        seq_len = self.get_seq_length()
+        seq_len = self.get_seq_length(layer_idx)
         if seq_len + num_coming <= self.get_max_cache_shape():
             return
         
         recent_cutoff = seq_len - self.num_recent_tokens + num_coming
-        for layer_idx in range(len(self.key_cache)):
-            k = self.key_cache[layer_idx]
-            v = self.value_cache[layer_idx]
+        
+        k = self.key_cache[layer_idx]
+        v = self.value_cache[layer_idx]
 
-            keys_keep   = k[:, :, recent_cutoff:]     
-            values_keep = v[:, :, recent_cutoff:]
+        keys_keep   = k[:, :, recent_cutoff:]     
+        values_keep = v[:, :, recent_cutoff:]
 
-            keys_sel   = k[:, :, :recent_cutoff]
-            values_sel = v[:, :, :recent_cutoff]
+        keys_sel   = k[:, :, :recent_cutoff]
+        values_sel = v[:, :, :recent_cutoff]
 
-            hh_mask = self.score_tracker.update_evict(
-                self.num_recent_tokens,
-                self.num_heavy_tokens,
-                num_coming,
-                layer_idx
-            ).to(k.device)
+        hh_mask = self.score_tracker.evict(
+            self.num_recent_tokens,
+            self.num_heavy_tokens,
+            num_coming,
+            layer_idx
+        ).to(k.device)
 
-            hh_keys   = keys_sel[:, hh_mask].view(
-                            k.size(0), k.size(1), self.num_heavy_tokens, k.size(-1))
-            hh_values = values_sel[:, hh_mask].view(
-                            v.size(0), v.size(1), self.num_heavy_tokens, v.size(-1))
-
-            self.key_cache[layer_idx] = torch.cat(
-                [hh_keys, keys_keep], dim=-2
-            )
-            self.value_cache[layer_idx] = torch.cat(
-                [hh_values, values_keep], dim=-2
-            )
+        hh_keys   = keys_sel[hh_mask].view(
+                        k.size(0), k.size(1), self.num_heavy_tokens, k.size(-1))
+        hh_values = values_sel[hh_mask].view(
+                        v.size(0), v.size(1), self.num_heavy_tokens, v.size(-1))
+        
+        self.key_cache[layer_idx] = torch.cat(
+            [hh_keys, keys_keep], dim=-2
+        )
+        self.value_cache[layer_idx] = torch.cat(
+            [hh_values, values_keep], dim=-2
+        )
     
     def reset(self):
         self.key_cache.clear()
@@ -241,8 +233,99 @@ class OBCache(Cache):
     def __repr__(self):
         return f"OBCache: num_recent_tokens={self.num_recent_tokens}, num_heavy_tokens={self.num_heavy_tokens}, " \
                f"recent_ratio={getattr(self, 'recent_ratio', None)}, heavy_ratio={getattr(self, 'heavy_ratio', None)}, " \
-               f"use_act={self.score_tracker.use_act}, p={self.score_tracker.p}"
-    
+               f"use_v_score={self.score_tracker.use_v_score}, use_k_score={self.score_tracker.use_k_score}, " \
+               f"p={self.score_tracker.p}, use_act={self.score_tracker.use_act}, "
+
+
+# class OBCacheMerge(OBCache):
+#     def __init__(self, 
+#                  model, 
+#                  score_tracker, 
+#                  num_recent_tokens = 1024, 
+#                  num_heavy_tokens = 256, 
+#                  recent_ratio = None, 
+#                  heavy_ratio = None):
+#         super().__init__(model, score_tracker, num_recent_tokens, num_heavy_tokens, recent_ratio, heavy_ratio)
+
+
+#     def evict(self, num_coming=0):
+#         """ KV Cache Pruning with OBS merging
+#         Args: 
+#             num_coming (int): Number of tokens coming in the next step.
+#         """
+#         seq_len = self.get_seq_length()
+#         if seq_len + num_coming <= self.get_max_cache_shape():
+#             return
+        
+#         recent_cutoff = seq_len - self.num_recent_tokens + num_coming
+#         for layer_idx in reversed(range(len(self.key_cache))):
+#             k = self.key_cache[layer_idx]
+#             v = self.value_cache[layer_idx]
+            
+#             keys_keep   = k[:, :, recent_cutoff:]     
+#             values_keep = v[:, :, recent_cutoff:]
+
+#             keys_sel   = k[:, :, :recent_cutoff]
+#             values_sel = v[:, :, :recent_cutoff]
+
+#             hh_mask, score, inv_H = self.score_tracker.update_evict(
+#                 recent_cutoff,
+#                 self.num_heavy_tokens,
+#                 layer_idx
+#             )
+            
+#             hh_mask = hh_mask.to(k.device)
+#             score = score.to(k.device)
+#             inv_H = inv_H.to(k.device)
+#             # values_sel = self._merge(score, inv_H, hh_mask, values_sel)
+
+#             hh_keys   = keys_sel[:, hh_mask].view(
+#                             k.size(0), k.size(1), self.num_heavy_tokens, k.size(-1))
+#             hh_values = values_sel[:, hh_mask].view(
+#                             values_sel.size(0), values_sel.size(1), self.num_heavy_tokens, values_sel.size(-1))
+
+#             self.key_cache[layer_idx] = torch.cat(
+#                 [hh_keys, keys_keep], dim=-2
+#             )
+#             self.value_cache[layer_idx] = torch.cat(
+#                 [hh_values, values_keep], dim=-2
+#             )
+            
+#     def _merge(self, score, inv_H, hh_mask, values_sel):
+#         """
+#         Args:
+#             score (tensor): [(A^TA)^{-1}]_{ii} * |V_i|_2 [num_heads, recent_cutoff]
+#             inv_H (tensor): [(A^TA)^{-1}] [num_heads, recent_cutoff, recent_cutoff]
+#             hh_mask (tensor): heavy token mask [num_heads, recent_cutoff]
+#             values_sel (tensor): value states to select before eviction [bsz, num_heads, recent_cutoff, head_dim]
+#         """
+#         evicted_value = values_sel[:, ~hh_mask].view(
+#             values_sel.size(0), values_sel.size(1), -1, values_sel.size(-1)
+#         ) # [bsz, num_heads, num_evict, head_dim]
+#         num_evict = evicted_value.size(-2)
+#         if num_evict > 1:
+#             return values_sel
+
+#         evicted_idx = (~hh_mask).nonzero(as_tuple=False).view(values_sel.size(1), num_evict, 2)[:, :, 1] # [num_heads, num_evict]
+#         merge_values = inv_H.gather(dim=2, index=evicted_idx.unsqueeze(1).expand(
+#             inv_H.size(0), inv_H.size(1), evicted_idx.size(-1))
+#             ) # [num_heads, kv_len, num_evict]
+
+#         merge_values /= torch.diagonal(inv_H, dim1=-2, dim2=-1).unsqueeze(-1)  # [num_heads, kv_len, num_evict]
+
+#         evicted_value = evicted_value[:, :, 0] # [bsz, num_heads, head_dim]
+#         merge_values = merge_values[:, :, 0]   # [num_heads, kv_len]
+
+#         merge_values = evicted_value.unsqueeze(-2) * merge_values.unsqueeze(0).unsqueeze(-1) # [bsz, num_heads, kv_len, head_dim]
+
+#         values_sel -= merge_values
+#         return values_sel
+
+#     def __repr__(self):
+#         return f"OBCacheMerge: num_recent_tokens={self.num_recent_tokens}, num_heavy_tokens={self.num_heavy_tokens}, " \
+#                f"recent_ratio={getattr(self, 'recent_ratio', None)}, heavy_ratio={getattr(self, 'heavy_ratio', None)}, " \
+#                f"use_act={self.score_tracker.use_act}, p={self.score_tracker.p}"
+
 
 class CaMCache(Cache):
     ## Currently DEPRECATED

@@ -7,7 +7,7 @@ from tqdm import tqdm
 import sys
 sys.path.append("../../EfficientKV")
 
-from position_shift.utils import enable_position_shift
+from position_shift.utils import enable_optimal_brain_kv_w_position_shift
 from utils import load_model_and_tokenizer, load_kv_cache, seed_everything
 
 
@@ -77,7 +77,7 @@ def main():
     seed_everything(42)
 
     model, tokenizer = load_model_and_tokenizer(args.model_path, args.precision, args.hf_cache_dir)
-    enable_position_shift(model, model_name="llama" if "llama" in args.model_name.lower() else "qwen2")
+    enable_optimal_brain_kv_w_position_shift(model, model_name="llama" if "llama" in args.model_name.lower() else "qwen2")
     print("Position rolling enabled")
     past_key_values = load_kv_cache(model, args.cache_type, 
                                     num_recent_tokens=args.recent_token_num,
@@ -130,7 +130,7 @@ def evaluate_ppl(trial_data: dict[str, list[str]],
                 outputs = model(input_id, 
                                 past_key_values=past_key_values, 
                                 output_attentions=True)
-                past_key_values.evict()
+                # past_key_values.evict()
                 logits = outputs.logits.view(-1, model.config.vocab_size)
 
                 neg_log_likelihood = loss_fn(logits, label)
@@ -162,7 +162,7 @@ if __name__ == "__main__":
     main()
 
 """
-for method in obc_p2 h2o obc_p1; do
+for method in obc_value_p2 h2o obc_value_p1 obc_key_p2; do
     python pred.py \
         --save_dir ../exp_ppl/ \
         --model_name qwen2-0.5b-instruct \
@@ -174,4 +174,15 @@ for method in obc_p2 h2o obc_p1; do
         --num_eval_token 5000 \
         --num_trials 5
 done
+
+python pred.py \
+        --save_dir ../exp_ppl/ \
+        --model_name qwen2-0.5b-instruct \
+        --model_path ../../../../../Models/Qwen2-0.5B-Instruct \
+        --precision fp32 \
+        --cache_type obc_value_p2 \
+        --special_token_num 128 \
+        --recent_token_num 128 \
+        --num_eval_token 5000 \
+        --num_trials 5
 """   

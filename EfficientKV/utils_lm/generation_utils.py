@@ -69,9 +69,6 @@ class LMGenerator:
                              past_key_values=past_key_values, 
                              output_attentions=True)
         pred_token_idx = self._decode_next_from_logits(logits=outputs.logits[:, -1, :], **gen_kwargs)
-        if past_key_values is not None:
-            past_key_values.evict()
-        
 
         # 2. Decoding
         generated_ids = [pred_token_idx.item()]
@@ -86,8 +83,6 @@ class LMGenerator:
                                  output_attentions=True)
             pred_token_idx = self._decode_next_from_logits(outputs.logits[:, -1, :], **gen_kwargs)
             generated_ids.append(pred_token_idx.item())
-            if past_key_values is not None:
-                past_key_values.evict()
 
             if pred_token_idx in [self.tokenizer.eos_token_id, self.tokenizer.pad_token_id] and (step >= min_gen_length):
                 break 

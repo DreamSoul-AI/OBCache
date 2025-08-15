@@ -11,7 +11,8 @@ from transformers import AutoTokenizer, AutoModelForCausalLM
 sys.path.append("../../EfficientKV")
 from utils_lm.cache_utils import *
 from utils_lm.generation_utils import LMGenerator
-from position_shift.utils import enable_position_shift
+from obc.utils import enable_optimal_brain_kv
+from position_shift.utils import enable_optimal_brain_kv_w_position_shift
 from utils import load_model_and_tokenizer, load_kv_cache, seed_everything
 
 
@@ -51,6 +52,7 @@ def main():
     seed_everything(42)
 
     model, tokenizer = load_model_and_tokenizer(args.model_name_or_path, args.precision, args.hf_cache_dir)
+    enable_optimal_brain_kv(model, model_name="llama" if "llama" in args.model_name.lower() else "qwen2")
     # enable_position_shift(model, model_name="llama" if "llama" in args.model_name.lower() else "qwen2")
     # print("Position rolling enabled")
     past_key_values = load_kv_cache(model, args.cache_type, 
