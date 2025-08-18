@@ -7,6 +7,7 @@ from tqdm import tqdm
 import sys
 sys.path.append("../../EfficientKV")
 
+from obc.utils import enable_optimal_brain_kv
 from position_shift.utils import enable_optimal_brain_kv_w_position_shift
 from utils import load_model_and_tokenizer, load_kv_cache, seed_everything
 
@@ -59,6 +60,7 @@ def parse_args():
 
     parser.add_argument("--num_eval_token", type=int, default=4000000, help="Number of tokens to evaluate")
     parser.add_argument("--num_trials", type=int, default=5, help="Number of trials for evaluation")
+    parser.add_argument("--enable_position_rolling", action="store_true", help="Enable position rolling for the model")
 
     parser.add_argument("--data_name", type=str, default="wikitext-2", choices=["wikitext-2", "pg19", "c4"], help="Dataset to evaluate on")
 
@@ -76,9 +78,14 @@ def main():
     args = parse_args()
     seed_everything(42)
 
-    model, tokenizer = load_model_and_tokenizer(args.model_path, args.precision, args.hf_cache_dir)
-    enable_optimal_brain_kv_w_position_shift(model, model_name="llama" if "llama" in args.model_name.lower() else "qwen2")
-    print("Position rolling enabled")
+    model, tokenizer = load_model_and_tokenizer(args.model_path, args.precision, args.hf_cache_dir)  
+    if args.enable_position_rolling:
+        enable_optimal_brain_kv_w_position_shift(model, model_name="llama" if "llama" in args.model_name.lower() else "qwen2")
+        print("Position rolling enabled")
+    else:
+        enable_optimal_brain_kv(model, model_name="llama" if "llama" in args.model_name.lower() else "qwen2")
+        print("Position rolling disabled") # consider using long-context models if ppl test context exceeds pretrained context length
+
     past_key_values = load_kv_cache(model, args.cache_type, 
                                     num_recent_tokens=args.recent_token_num,
                                     num_special_tokens=args.special_token_num,
@@ -102,7 +109,8 @@ def main():
     with torch.no_grad():
         evaluate_ppl(trial_data, args.num_eval_token,
                     model, tokenizer, past_key_values,
-                    save_file_folder=save_file_folder)
+                    save_file_folder=save_file_folder,
+                    position_rolling=args.enable_position_rolling)
 
     end_time = time.time()
     print(f"Perplexity Evaluation completed in {end_time - start_time:.2f} seconds\n"
@@ -112,7 +120,8 @@ def main():
 def evaluate_ppl(trial_data: dict[str, list[str]],
                  num_eval_tokens,
                  model, tokenizer, past_key_values, 
-                 save_file_folder,):
+                 save_file_folder,
+                 position_rolling=True):
     
     loss_fn = torch.nn.CrossEntropyLoss(reduction="none")
     max_cache_size = past_key_values.get_max_cache_shape()
@@ -124,10 +133,13 @@ def evaluate_ppl(trial_data: dict[str, list[str]],
             pbar = tqdm(total=num_eval_tokens, desc=f"Evaluating {trial_name}")
             all_text = " ".join(sentences)
             input_ids = tokenizer(all_text, return_tensors="pt").input_ids.to(model.device)
+            
             for idx in range(input_ids.size(1)-1):
                 input_id = input_ids[:, idx:idx+1].to(model.device)
                 label = input_ids[:, idx+1:idx+2].to(model.device).view(-1)
-                outputs = model(input_id, 
+                position_ids = torch.tensor([[idx]], device=model.device, 
+                                         dtype=torch.long) if not position_rolling else None
+                outputs = model(input_id, position_ids=position_ids,
                                 past_key_values=past_key_values, 
                                 output_attentions=True)
                 # past_key_values.evict()
@@ -172,15 +184,16 @@ for method in obc_value_p2 h2o obc_value_p1 obc_key_p2; do
         --special_token_num 128 \
         --recent_token_num 128 \
         --num_eval_token 5000 \
+        --enable_position_rolling \
         --num_trials 5
 done
 
 python pred.py \
-        --save_dir ../exp_ppl/ \
+        --save_dir ../exp_ppl_wo_pe/ \
         --model_name qwen2-0.5b-instruct \
         --model_path ../../../../../Models/Qwen2-0.5B-Instruct \
         --precision fp32 \
-        --cache_type obc_value_key_p2 \
+        --cache_type obc_value_p2 \
         --special_token_num 128 \
         --recent_token_num 128 \
         --num_eval_token 5000 \

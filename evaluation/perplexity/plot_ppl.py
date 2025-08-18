@@ -46,9 +46,9 @@ def plot_ppl(ppl_exp_path, ppl_exps=None, save_path=None):
         plt.plot(token_indices, mean_ppl, label=f"{ppl_exp} PPL (mean of {len(exp_trials)} trials)", linestyle='--' if 'h2o' in ppl_exp else '-')
         # plt.fill_between(token_indices, mean_nll - std_nll, mean_nll + std_nll, alpha=0.2)
 
-
-    plt.vlines(x=256, linestyles='--', ymin=14, ymax=24)
-    plt.ylim(14, 24)
+    range_y = (6, 10)
+    plt.vlines(x=256, linestyles='--', ymin=range_y[0], ymax=range_y[1])
+    plt.ylim(range_y[0], range_y[1])
     plt.xlabel('Decoding time step $t$')
     plt.ylabel('PPL averaged up to time-step $t$')
     plt.title(f'WikiText2 Perplexity Evaluation')
