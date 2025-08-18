@@ -47,8 +47,8 @@ def plot_ppl(ppl_exp_path, ppl_exps=None, save_path=None):
         # plt.fill_between(token_indices, mean_nll - std_nll, mean_nll + std_nll, alpha=0.2)
 
 
-    plt.vlines(x=256, linestyles='--', ymin=15, ymax=25)
-    plt.ylim(15, 25)
+    plt.vlines(x=256, linestyles='--', ymin=14, ymax=24)
+    plt.ylim(14, 24)
     plt.xlabel('Decoding time step $t$')
     plt.ylabel('PPL averaged up to time-step $t$')
     plt.title(f'WikiText2 Perplexity Evaluation')

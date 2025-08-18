@@ -1,4 +1,5 @@
 import torch
+import math
 
 from typing import List, Tuple
 
@@ -21,8 +22,8 @@ class OBCScoreTracker:
             if model.config.num_attention_heads > model.config.num_key_value_heads:
                 self.num_key_value_groups = model.config.num_attention_heads // model.config.num_key_value_heads 
 
-        print("model.num_key_value_groups: ", self.num_key_value_groups, model.config.num_attention_heads, 
-              model.config.num_key_value_heads)
+        # print("model.num_key_value_groups: ", self.num_key_value_groups, model.config.num_attention_heads, 
+        #       model.config.num_key_value_heads)
 
         if self.use_v_score:
             self.all_attns: List[torch.Tensor] = []           # [(bsz, num_heads, kv_len), ...]
@@ -44,7 +45,7 @@ class OBCScoreTracker:
                 score += self.all_attns_az_vo[layer_idx] # attns_az_vo is squared score
             else:
                 score = self.all_attns_az_vo[layer_idx]
-            
+
         return score # [bsz, num_heads, kv_len]
 
 
@@ -109,17 +110,33 @@ class OBCScoreTracker:
             layer_idx (int): index of the layer to update
         """
         q_len = A.size(-2)
-        az = A * qK                                                         # [bsz, num_heads, q_len, kv_len+q_len]
-        vo = ( (V.unsqueeze(2) - O.unsqueeze(3)) ** self.p ).sum(dim=-1)    # [bsz, num_heads, q_len, kv_len+q_len]
 
-        az_vo = az * vo
-        az_vo_norm = (az_vo ** self.p).sum(dim=-2)                          # [bsz, num_heads, kv_len+q_len]
+        # az_vo: key isolated pruning score
+        az = A * qK                                                         # [bsz, num_heads, q_len, kv_len+q_len]
+        vo = (V.unsqueeze(2) - O.unsqueeze(3)).pow(self.p).sum(dim=-1)      # [bsz, num_heads, q_len, kv_len+q_len]
+
+        az_vo = az * az * vo
+        key_score = az_vo.sum(dim=-2)                                       # [bsz, num_heads, kv_len+q_len]
+
+        # az_vo_cross: cross-term of pruning score
+        if self.use_v_score:
+            a2z = A.pow(self.p) * qK # A^2 * Z
+            vvo = V.pow(self.p).sum(-1, keepdim=True) - \
+                    V @ O.transpose(-1, -2) # ||V_p||^2 - V_p · O_i
+            vvo = vvo.transpose(-1, -2)
+            
+            a2z_vvo = 2 * a2z * vvo
+            kv_cross = a2z_vvo.sum(dim=-2)                                  # [bsz, num_heads, kv_len+q_len]
+        else:
+            kv_cross = 0
+
+        key_score += kv_cross                                               # [bsz, num_heads, kv_len+q_len]
 
         if len(self.all_attns_az_vo) <= layer_idx:
-            self.all_attns_az_vo.append(az_vo_norm)
+            self.all_attns_az_vo.append(key_score)
         else:
-            az_vo_norm[:, :, :-q_len] += self.all_attns_az_vo[layer_idx]       # accumulate: [bsz, num_heads, kv_len] -> [bsz, num_heads, kv_len+q_len]
-            self.all_attns_az_vo[layer_idx] = az_vo_norm
+            key_score[:, :, :-q_len] += self.all_attns_az_vo[layer_idx]       # accumulate: [bsz, num_heads, kv_len] -> [bsz, num_heads, kv_len+q_len]
+            self.all_attns_az_vo[layer_idx] = key_score
 
 
     def evict(self, 

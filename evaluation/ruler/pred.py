@@ -41,7 +41,7 @@ def main():
     parser.add_argument("--hf_cache_dir", type=str, default=None, help="Path to the Hugging Face cache directory.")
     parser.add_argument("--precision", type=str, default='fp16', choices=['fp16', 'bf16', 'fp32'], help="Model precision.")
 
-    parser.add_argument("--cache_type", type=str, choices=["h2o", "obc_p1", "obc_p2", "full"], required=True, help="Cache method to use.")
+    parser.add_argument("--cache_type", type=str, required=True, help="Cache method to use.")
     parser.add_argument("--cache_ratio", type=float, default=0.8, help="Cache ratio.")
 
     parser.add_argument("--data_path", required=True, help='path to jsonl data file')
@@ -52,8 +52,8 @@ def main():
     seed_everything(42)
 
     model, tokenizer = load_model_and_tokenizer(args.model_name_or_path, args.precision, args.hf_cache_dir)
-    enable_optimal_brain_kv(model, model_name="llama" if "llama" in args.model_name.lower() else "qwen2")
-    # enable_position_shift(model, model_name="llama" if "llama" in args.model_name.lower() else "qwen2")
+    enable_optimal_brain_kv(model, model_name="llama" if "llama" in args.model_name_or_path.lower() else "qwen2")
+    # enable_position_shift(model, model_name="llama" if "llama" in args.model_name_or_path.lower() else "qwen2")
     # print("Position rolling enabled")
     past_key_values = load_kv_cache(model, args.cache_type, 
                                     recent_ratio=args.cache_ratio/2,

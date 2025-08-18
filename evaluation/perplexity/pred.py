@@ -180,7 +180,7 @@ python pred.py \
         --model_name qwen2-0.5b-instruct \
         --model_path ../../../../../Models/Qwen2-0.5B-Instruct \
         --precision fp32 \
-        --cache_type obc_value_p2 \
+        --cache_type obc_value_key_p2 \
         --special_token_num 128 \
         --recent_token_num 128 \
         --num_eval_token 5000 \
