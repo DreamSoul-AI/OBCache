@@ -11,19 +11,18 @@ class OBCScoreTracker:
                  use_k_score=True,
                  p=2, 
                  use_act=True,
+                 use_cross=True
                  ):
 
         self.use_v_score = use_v_score
         self.use_k_score = use_k_score        
         self.p = p
         self.use_act = use_act
+        self.use_cross = use_cross
 
         if hasattr(model.config, "num_key_value_heads") and hasattr(model.config, "num_attention_heads"):
             if model.config.num_attention_heads > model.config.num_key_value_heads:
                 self.num_key_value_groups = model.config.num_attention_heads // model.config.num_key_value_heads 
-
-        # print("model.num_key_value_groups: ", self.num_key_value_groups, model.config.num_attention_heads, 
-        #       model.config.num_key_value_heads)
 
         if self.use_v_score:
             self.all_attns: List[torch.Tensor] = []           # [(bsz, num_heads, kv_len), ...]
@@ -35,16 +34,16 @@ class OBCScoreTracker:
 
 
     def retrieve_score(self, layer_idx):
+        score = None
         if self.use_v_score:
-            score = self.all_attns[layer_idx] # attns is squared score
+            score = self.all_attns[layer_idx]
             if self.use_act:
-                score = score * (self.all_v_norms[layer_idx] ** self.p)
+                V_norm2 = self.all_v_norms[layer_idx]
+                score = score * V_norm2
 
         if self.use_k_score:
-            if self.use_v_score:
-                score += self.all_attns_az_vo[layer_idx] # attns_az_vo is squared score
-            else:
-                score = self.all_attns_az_vo[layer_idx]
+            k_score = self.all_attns_az_vo[layer_idx]
+            score = k_score if score is None else (score + k_score)
 
         return score # [bsz, num_heads, kv_len]
 
@@ -59,14 +58,6 @@ class OBCScoreTracker:
             layer_idx (int): index of the layer to update
         """
 
-        if hasattr(self, "num_key_value_groups"): 
-            # for models with GQA: A, qK, O need [bsz, num_heads, q_len, kv_len] -> [bsz, num_key_value_heads, q_len, kv_len]
-            A = A.view(A.size(0), -1, self.num_key_value_groups, A.size(-2), A.size(-1)).mean(2)
-            if qK is not None:
-                qK = qK.view(qK.size(0), -1, self.num_key_value_groups, qK.size(-2), qK.size(-1)).mean(2)
-            if O is not None:
-                O = O[:, ::self.num_key_value_groups, :, :]
-
         if self.use_v_score:
             self.v_update(A, V, layer_idx=layer_idx)
 
@@ -77,61 +68,114 @@ class OBCScoreTracker:
     def v_update(self, A, V, layer_idx):
         """ Update attention scores and activation norms for isolated value pruning
         Args:
-            A (tensor): attn_weights of shape [bsz, num_heads, q_len, kv_len+q_len]
-            V (tensor): value_states of shape [bsz, num_heads, kv_len+q_len, head_dim]
+            A (tensor): attn_weights of shape [bsz, num_attn_heads, q_len, kv_len+q_len]
+            V (tensor): value_states of shape [bsz, num_kv_heads, kv_len+q_len, head_dim]
             layer_idx (int): index of the layer to update
         """
-        q_len = A.size(-2)
-        A_norm = ( A ** self.p ).sum(-2)        # [bsz, num_heads, kv_len]
-        # A_norm = A_norm.view(A_norm.size(0), -1, self.num_key_value_groups, A_norm.size(-1)).mean(2) # aggregate duplicate heads after taking norm 
-        if len(self.all_attns) <= layer_idx:
-            self.all_attns.append(A_norm)
+        bsz, num_heads, q_len, kv_len = A.shape
+        if hasattr(self, "num_key_value_groups"): 
+            A = A.view(bsz, -1, self.num_key_value_groups, q_len, kv_len) # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len]
+            A_norm2 = A.pow(self.p).sum(dim=-2).sum(dim=-2)               # [bsz, num_kv_heads, kv_len]
         else:
-            A_norm[:, :, :-q_len] += self.all_attns[layer_idx] # accumulate: [bsz, num_heads, kv_len] -> [bsz, num_heads, kv_len+q_len]
-            self.all_attns[layer_idx] = A_norm
-
+            A_norm2 = A.pow(self.p).sum(-2)                               # [bsz, num_attn_heads, kv_len]
+            
+        if len(self.all_attns) <= layer_idx:
+            self.all_attns.append(A_norm2)
+        else:
+            A_norm2[:, :, :-q_len] += self.all_attns[layer_idx] # accumulate: [bsz, num_heads, kv_len] -> [bsz, num_heads, kv_len+q_len]
+            self.all_attns[layer_idx] = A_norm2
 
         if self.use_act:
-            V_norm = torch.norm(V[:, :, -q_len:], p=self.p, dim=-1)  # [bsz, num_heads, q_len]
-            if len(self.all_v_norms) <= layer_idx:
-                self.all_v_norms.append(V_norm)
+            if self.p == 1:
+                V_norm2 = V[:, :, -q_len:].abs().sum(dim=-1)              # [bsz, num_heads, q_len]
             else:
-                V_norm = torch.cat([self.all_v_norms[layer_idx], V_norm], dim=2)
-                self.all_v_norms[layer_idx] = V_norm           # [bsz, num_heads, kv_len] -> [bsz, num_heads, kv_len+q_len]
+                V_norm2 = V[:, :, -q_len:].pow(self.p).sum(dim=-1)        # [bsz, num_heads, q_len]
+            
+            if len(self.all_v_norms) <= layer_idx:
+                self.all_v_norms.append(V_norm2)
+            else:
+                V_norm2 = torch.cat([self.all_v_norms[layer_idx], V_norm2], dim=2)
+                self.all_v_norms[layer_idx] = V_norm2                     # [bsz, num_heads, kv_len] -> [bsz, num_heads, kv_len+q_len]
 
 
     def k_update(self, A, V, qK, O, layer_idx):
         """ Update attention scores and activation norms for isolated value pruning
         Args:
-            A (tensor): attn_weights of shape [bsz, num_heads, q_len, kv_len+q_len]
-            V (tensor): value_states of shape [bsz, num_heads, kv_len+q_len, head_dim]
-            qK (tensor): pre-softmax attn_weights of shape [bsz, num_heads, q_len, kv_len+q_len]
-            O (tensor): pre-o-proj attn_output of shape [bsz, num_heads, q_len, head_dim]
+            A (tensor): attn_weights of shape [bsz, num_attn_heads, q_len, kv_len+q_len]
+            V (tensor): value_states of shape [bsz, num_kv_heads, kv_len+q_len, head_dim]
+            qK (tensor): pre-softmax attn_weights of shape [bsz, num_attn_heads, q_len, kv_len+q_len]
+            O (tensor): pre-o-proj attn_output of shape [bsz, num_attn_heads, q_len, head_dim]
             layer_idx (int): index of the layer to update
         """
-        q_len = A.size(-2)
+        bsz, num_heads, q_len, kv_len = A.shape
 
         # az_vo: key isolated pruning score
-        az = A * qK                                                         # [bsz, num_heads, q_len, kv_len+q_len]
-        vo = (V.unsqueeze(2) - O.unsqueeze(3)).pow(self.p).sum(dim=-1)      # [bsz, num_heads, q_len, kv_len+q_len]
+        if hasattr(self, "num_key_value_groups"): 
+            A = A.view(bsz, -1, self.num_key_value_groups, q_len, kv_len)     # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len]
+            qK = qK.view(bsz, -1, self.num_key_value_groups, q_len, kv_len)
+            O = O.view(bsz, -1, self.num_key_value_groups, q_len, O.size(-1)) # [bsz, num_kv_heads, num_kv_groups, q_len, head_dim]
+            V = V.unsqueeze(2)                                                # [bsz, num_kv_heads, 1, kv_len, head_dim]
 
-        az_vo = az * az * vo
-        key_score = az_vo.sum(dim=-2)                                       # [bsz, num_heads, kv_len+q_len]
-
-        # az_vo_cross: cross-term of pruning score
-        if self.use_v_score:
-            a2z = A.pow(self.p) * qK # A^2 * Z
-            vvo = V.pow(self.p).sum(-1, keepdim=True) - \
-                    V @ O.transpose(-1, -2) # ||V_p||^2 - V_p · O_i
-            vvo = vvo.transpose(-1, -2)
+            az = A * qK                                                       # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len]
             
-            a2z_vvo = 2 * a2z * vvo
-            kv_cross = a2z_vvo.sum(dim=-2)                                  # [bsz, num_heads, kv_len+q_len]
+            # [bsz, num_kv_heads, 1, 1, kv_len, head_dim]
+            # [bsz, num_kv_heads, num_kv_groups, q_len, 1, head_dim]
+            vo = (V.unsqueeze(2) - O.unsqueeze(4))       # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len, head_dim]
+            vo = vo.pow(self.p).sum(dim=-1)              # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len]
+
+            az_vo = (az * az) * vo               
+            key_score = az_vo.sum(dim=-2).sum(dim=-2)    # sum over q_len and num_kv_groups [bsz, num_kv_heads, kv_len]
+
+            if self.use_v_score and self.use_cross:
+                # a2z = A^2 * Z
+                a2z = (A.pow(self.p)) * qK               # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len]
+
+                # ||V_p||^2
+                V_norm2 = V.pow(self.p).sum(dim=-1)      # [bsz, num_kv_heads, 1, kv_len]
+                V_norm2 = V_norm2.unsqueeze(2)           # [bsz, num_kv_heads, 1, 1, kv_len]
+                
+                # V_p^T O_i
+                # V: [bsz, num_kv_heads, 1, kv_len, head_dim]
+                # O: [bsz, num_kv_heads, num_kv_groups, q_len, head_dim]
+                dot = (V @ O.transpose(-1, -2)).transpose(-1, -2)       # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len]
+
+                # vvo = ||V_p||^2 - V_p^T O_i
+                vvo = V_norm2 - dot                      
+                a2z_vvo = 2.0 * a2z * vvo               
+
+                kv_cross = a2z_vvo.sum(dim=-2).sum(dim=-2)  # sum over q_len and num_kv_groups -> [bsz, num_kv_heads, kv_len]
+            
+            else:
+                kv_cross = 0
+
+            key_score += kv_cross                                 
+
         else:
-            kv_cross = 0
+            az = A * qK                                                       # [bsz, num_heads, q_len, kv_len]
+            vo = (V.unsqueeze(2) - O.unsqueeze(3)).pow(self.p).sum(dim=-1)    # [bsz, num_heads, q_len, kv_len]
 
-        key_score += kv_cross                                               # [bsz, num_heads, kv_len+q_len]
+            az_vo = az * az * vo
+            key_score = az_vo.sum(dim=-2)                                       # [bsz, num_heads, kv_len]
 
+            # az_vo_cross: cross-term of pruning score
+            if self.use_v_score and self.use_cross:
+                # a2z = A^2 * Z
+                a2z = A.pow(self.p) * qK
+
+                # ||V_p||^2 - V_p^T O_i
+                vvo = V.pow(self.p).sum(-1, keepdim=True) - \
+                        V @ O.transpose(-1, -2) 
+                vvo = vvo.transpose(-1, -2)
+                
+                a2z_vvo = 2.0 * a2z * vvo
+                kv_cross = a2z_vvo.sum(dim=-2)                                # [bsz, num_heads, kv_len]
+            
+            else:
+                kv_cross = 0
+
+            key_score += kv_cross                                             
+
+        
         if len(self.all_attns_az_vo) <= layer_idx:
             self.all_attns_az_vo.append(key_score)
         else:

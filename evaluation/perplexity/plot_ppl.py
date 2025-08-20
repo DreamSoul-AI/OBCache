@@ -13,6 +13,14 @@ def load_ppl_data(txt_pth):
                     nll_values.append(float(text))
     return nll_values
 
+def color_map(ppl_exp):
+    if 'h2o' in ppl_exp:
+        return 'green'
+    if 'obc_value' in ppl_exp:
+        if 'obc_value_key' in ppl_exp:
+            return 'orange'
+        else:
+            return 'blue'
 
 def plot_ppl(ppl_exp_path, ppl_exps=None, save_path=None):
     if not os.path.exists(ppl_exp_path):
@@ -43,10 +51,11 @@ def plot_ppl(ppl_exp_path, ppl_exps=None, save_path=None):
         token_indices = list(range(1, len(nll_values)+1))
 
         # plt.plot(token_indices, mean_nll, label=f"{ppl_exp}(mean of {len(exp_trials)} trials)", linestyle='--' if 'h2o' in ppl_exp else '-')
-        plt.plot(token_indices, mean_ppl, label=f"{ppl_exp} PPL (mean of {len(exp_trials)} trials)", linestyle='--' if 'h2o' in ppl_exp else '-')
+        plt.plot(token_indices, mean_ppl, label=f"{ppl_exp} PPL (mean of {len(exp_trials)} trials)", linestyle='--' if 'h2o' in ppl_exp else '-', color=color_map(ppl_exp))
         # plt.fill_between(token_indices, mean_nll - std_nll, mean_nll + std_nll, alpha=0.2)
 
-    range_y = (6, 10)
+    # range_y = (6, 10)
+    range_y = (11, 22)
     plt.vlines(x=256, linestyles='--', ymin=range_y[0], ymax=range_y[1])
     plt.ylim(range_y[0], range_y[1])
     plt.xlabel('Decoding time step $t$')

@@ -79,6 +79,14 @@ def load_kv_cache(
                                   num_heavy_tokens=num_special_tokens,
                                   recent_ratio=recent_ratio,
                                   heavy_ratio=special_ratio)
+        
+    elif method == 'obc_value_key_p2_wo_cross':
+        score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=True, p=2, use_act=True, use_cross=False)
+        past_key_values = OBCache(score_tracker,
+                                  num_recent_tokens=num_recent_tokens,
+                                  num_heavy_tokens=num_special_tokens,
+                                  recent_ratio=recent_ratio,
+                                  heavy_ratio=special_ratio)
     
     elif method == 'full':
         past_key_values = None

@@ -174,18 +174,17 @@ if __name__ == "__main__":
     main()
 
 """
-for method in obc_value_p2 h2o obc_value_p1 obc_key_p2; do
+for method in obc_value_p2 obc_key_p2 obc_value_key_p2 obc_value_key_p2_wo_cross; do
     python pred.py \
-        --save_dir ../exp_ppl/ \
+        --save_dir ../exp_ppl_long_wo_pe_gqa_fixed/ \
         --model_name qwen2-0.5b-instruct \
         --model_path ../../../../../Models/Qwen2-0.5B-Instruct \
         --precision fp32 \
         --cache_type $method \
         --special_token_num 128 \
         --recent_token_num 128 \
-        --num_eval_token 5000 \
-        --enable_position_rolling \
-        --num_trials 5
+        --num_eval_token 30000 \
+        --num_trials 1
 done
 
 python pred.py \
@@ -193,9 +192,20 @@ python pred.py \
         --model_name qwen2-0.5b-instruct \
         --model_path ../../../../../Models/Qwen2-0.5B-Instruct \
         --precision fp32 \
-        --cache_type obc_value_p2 \
+        --cache_type obc_value_key_p2 \
         --special_token_num 128 \
         --recent_token_num 128 \
         --num_eval_token 5000 \
         --num_trials 5
+
+python pred.py \
+    --save_dir ../exp_ppl_long_wo_pe/ \
+    --model_name qwen2-0.5b-instruct \
+    --model_path ../../../../../Models/Qwen2-0.5B-Instruct \
+    --precision fp32 \
+    --cache_type obc_value_key_p2 \
+    --special_token_num 128 \
+    --recent_token_num 128 \
+    --num_eval_token 30000 \
+    --num_trials 1
 """   
