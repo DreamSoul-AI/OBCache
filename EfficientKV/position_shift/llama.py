@@ -61,7 +61,7 @@ def llama_attention_forward(
         
         ## 1. additionally store pre-softmax attn_weights
         if (past_key_value is not None) and (past_key_value.score_tracker.use_k_score):
-            qK = attn_weights.detach().clone() # [bsz, num_heads, q_len, kv_len]
+            qK = attn_weights.detach()  # [bsz, num_heads, q_len, kv_len]
         else:
             qK = None
         
@@ -76,7 +76,7 @@ def llama_attention_forward(
 
         ## 2. additionally store pre-o-proj attn_output
         if (past_key_value is not None) and (past_key_value.score_tracker.use_k_score):
-            O = attn_output.detach().clone()  # [bsz, num_heads, q_len, head_dim]
+            O = attn_output.detach()    # [bsz, num_heads, q_len, head_dim]
         else:
             O = None
 
@@ -94,8 +94,8 @@ def llama_attention_forward(
 
         if past_key_value is not None:
             past_key_value.score_tracker.update(
-                 A  = attn_weights.detach().clone(),
-                 V  = past_key_value.value_cache[self.layer_idx].detach().clone(),
+                 A  = attn_weights.detach(),
+                 V  = past_key_value.value_cache[self.layer_idx].detach(),
                  qK = qK,
                  O  = O, 
                  layer_idx = self.layer_idx,                
