@@ -1,5 +1,4 @@
 import torch
-import math
 
 from typing import List, Tuple
 
@@ -25,29 +24,28 @@ class OBCScoreTracker:
                 self.num_key_value_groups = model.config.num_attention_heads // model.config.num_key_value_heads 
 
         if self.use_v_score:
-            self.all_attns: List[torch.Tensor] = []           # [(bsz, num_heads, kv_len), ...]
+            self.all_a_normp: List[torch.Tensor] = []         # [(bsz, num_heads, kv_len), ...]
             if self.use_act:
-                self.all_v_norms: List[torch.Tensor] = []     # [(bsz, num_heads, kv_len), ...]
+                self.all_v_normp: List[torch.Tensor] = []     # [(bsz, num_heads, kv_len), ...]
 
         if self.use_k_score:
-            self.all_attns_az_vo: List[torch.Tensor] = []     # [(bsz, num_heads, kv_len), ...]
+            self.all_k_scores: List[torch.Tensor] = []        # [(bsz, num_heads, kv_len), ...]
 
-
+    @torch.no_grad()
     def retrieve_score(self, layer_idx):
         score = None
         if self.use_v_score:
-            score = self.all_attns[layer_idx]
+            score = self.all_a_normp[layer_idx]
             if self.use_act:
-                V_norm2 = self.all_v_norms[layer_idx]
-                score = score * V_norm2
+                score = score * self.all_v_normp[layer_idx]
 
         if self.use_k_score:
-            k_score = self.all_attns_az_vo[layer_idx]
+            k_score = self.all_k_scores[layer_idx]
             score = k_score if score is None else (score + k_score)
 
         return score # [bsz, num_heads, kv_len]
 
-
+    @torch.no_grad()
     def update(self, A, V, qK, O, layer_idx):
         """ Update attention scores and activation norms.
         Args:
@@ -57,14 +55,13 @@ class OBCScoreTracker:
             O (tensor): pre-o-proj attn_output of shape [bsz, num_heads, q_len, head_dim]
             layer_idx (int): index of the layer to update
         """
-
         if self.use_v_score:
             self.v_update(A, V, layer_idx=layer_idx)
 
         if self.use_k_score:
             self.k_update(A, V, qK, O, layer_idx=layer_idx)
 
-
+    @torch.no_grad()
     def v_update(self, A, V, layer_idx):
         """ Update attention scores and activation norms for isolated value pruning
         Args:
@@ -74,30 +71,32 @@ class OBCScoreTracker:
         """
         bsz, num_heads, q_len, kv_len = A.shape
         if hasattr(self, "num_key_value_groups"): 
-            A = A.view(bsz, -1, self.num_key_value_groups, q_len, kv_len) # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len]
-            A_norm2 = A.pow(self.p).sum(dim=-2).sum(dim=-2)               # [bsz, num_kv_heads, kv_len]
+            A_g = A.view(bsz, -1, self.num_key_value_groups, q_len, kv_len) # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len]
+            A_normp = A_g.pow(self.p).sum(dim=-2).sum(dim=-2)               # [bsz, num_kv_heads, kv_len]
         else:
-            A_norm2 = A.pow(self.p).sum(-2)                               # [bsz, num_attn_heads, kv_len]
-            
-        if len(self.all_attns) <= layer_idx:
-            self.all_attns.append(A_norm2)
+            A_normp = A.pow(self.p).sum(-2)                                 # [bsz, num_attn_heads, kv_len]
+
+        if len(self.all_a_normp) <= layer_idx:
+            self.all_a_normp.append(A_normp)
         else:
-            A_norm2[:, :, :-q_len] += self.all_attns[layer_idx] # accumulate: [bsz, num_heads, kv_len] -> [bsz, num_heads, kv_len+q_len]
-            self.all_attns[layer_idx] = A_norm2
+            prev = self.all_a_normp[layer_idx]
+            A_normp[..., :-q_len] += prev
+            self.all_a_normp[layer_idx] = A_normp                           # accumulate: [bsz, num_heads, kv_len] -> [bsz, num_heads, kv_len+q_len]
+
 
         if self.use_act:
             if self.p == 1:
-                V_norm2 = V[:, :, -q_len:].abs().sum(dim=-1)              # [bsz, num_heads, q_len]
+                V_normp = V[..., -q_len:, :].abs().sum(dim=-1)              # [bsz, num_heads, q_len]
             else:
-                V_norm2 = V[:, :, -q_len:].pow(self.p).sum(dim=-1)        # [bsz, num_heads, q_len]
-            
-            if len(self.all_v_norms) <= layer_idx:
-                self.all_v_norms.append(V_norm2)
+                V_normp = V[..., -q_len:, :].pow(self.p).sum(dim=-1)        # [bsz, num_heads, q_len]
+
+            if len(self.all_v_normp) <= layer_idx:
+                self.all_v_normp.append(V_normp)
             else:
-                V_norm2 = torch.cat([self.all_v_norms[layer_idx], V_norm2], dim=2)
-                self.all_v_norms[layer_idx] = V_norm2                     # [bsz, num_heads, kv_len] -> [bsz, num_heads, kv_len+q_len]
+                V_normp = torch.cat([self.all_v_normp[layer_idx], V_normp], dim=2)
+                self.all_v_normp[layer_idx] = V_normp                       # [bsz, num_heads, kv_len] -> [bsz, num_heads, kv_len+q_len]
 
-
+    @torch.no_grad()
     def k_update(self, A, V, qK, O, layer_idx):
         """ Update attention scores and activation norms for isolated value pruning
         Args:
@@ -118,54 +117,42 @@ class OBCScoreTracker:
 
             az = A * qK                                                       # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len]
             
-            # [bsz, num_kv_heads, 1, 1, kv_len, head_dim]
-            # [bsz, num_kv_heads, num_kv_groups, q_len, 1, head_dim]
-            vo = (V.unsqueeze(2) - O.unsqueeze(4))       # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len, head_dim]
-            vo = vo.pow(self.p).sum(dim=-1)              # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len]
+            # vo = |V_p - O_i|
+            vo = (V.unsqueeze(2) - O.unsqueeze(4))        # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len, head_dim]
+            vop = vo.pow(self.p).sum(dim=-1)              # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len]
 
-            az_vo = (az * az) * vo               
+            # az_vo = (A * Z)^2  * |V_p - O_i|^2
+            az_vo = az * az * vop
             key_score = az_vo.sum(dim=-2).sum(dim=-2)    # sum over q_len and num_kv_groups [bsz, num_kv_heads, kv_len]
 
             if self.use_v_score and self.use_cross:
                 # a2z = A^2 * Z
                 a2z = (A.pow(self.p)) * qK               # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len]
 
-                # ||V_p||^2
-                V_norm2 = V.pow(self.p).sum(dim=-1)      # [bsz, num_kv_heads, 1, kv_len]
-                V_norm2 = V_norm2.unsqueeze(2)           # [bsz, num_kv_heads, 1, 1, kv_len]
-                
-                # V_p^T O_i
-                # V: [bsz, num_kv_heads, 1, kv_len, head_dim]
-                # O: [bsz, num_kv_heads, num_kv_groups, q_len, head_dim]
-                dot = (V @ O.transpose(-1, -2)).transpose(-1, -2)       # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len]
-
-                # vvo = ||V_p||^2 - V_p^T O_i
-                vvo = V_norm2 - dot                      
+                # vvo = V_p^T (V_p - O_i)                    
+                vvo = (V.unsqueeze(2) * vo).sum(dim=-1)  # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len, head_dim]
                 a2z_vvo = 2.0 * a2z * vvo               
 
                 kv_cross = a2z_vvo.sum(dim=-2).sum(dim=-2)  # sum over q_len and num_kv_groups -> [bsz, num_kv_heads, kv_len]
             
             else:
-                kv_cross = 0
-
-            key_score += kv_cross                                 
+                kv_cross = 0                
 
         else:
             az = A * qK                                                       # [bsz, num_heads, q_len, kv_len]
-            vo = (V.unsqueeze(2) - O.unsqueeze(3)).pow(self.p).sum(dim=-1)    # [bsz, num_heads, q_len, kv_len]
+            vo = (V.unsqueeze(2) - O.unsqueeze(3))                            # [bsz, num_heads, q_len, kv_len, head_dim]
+            vop = vo.pow(self.p).sum(dim=-1)                                  # [bsz, num_heads, q_len, kv_len]
 
-            az_vo = az * az * vo
-            key_score = az_vo.sum(dim=-2)                                       # [bsz, num_heads, kv_len]
+            az_vo = az * az * vop
+            key_score = az_vo.sum(dim=-2)                                     # [bsz, num_heads, kv_len]
 
-            # az_vo_cross: cross-term of pruning score
             if self.use_v_score and self.use_cross:
                 # a2z = A^2 * Z
-                a2z = A.pow(self.p) * qK
+                a2z = (A.pow(self.p)) * qK
 
-                # ||V_p||^2 - V_p^T O_i
-                vvo = V.pow(self.p).sum(-1, keepdim=True) - \
-                        V @ O.transpose(-1, -2) 
-                vvo = vvo.transpose(-1, -2)
+                # vvo = V_p^T (V_p - O_i)                    
+                vvo = (V.unsqueeze(2) * vo                                    # [bsz, num_heads, q_len, kv_len, head_dim]
+                       ).sum(dim=-1)                       
                 
                 a2z_vvo = 2.0 * a2z * vvo
                 kv_cross = a2z_vvo.sum(dim=-2)                                # [bsz, num_heads, kv_len]
@@ -173,16 +160,15 @@ class OBCScoreTracker:
             else:
                 kv_cross = 0
 
-            key_score += kv_cross                                             
-
-        
-        if len(self.all_attns_az_vo) <= layer_idx:
-            self.all_attns_az_vo.append(key_score)
+        key_score = key_score + kv_cross                                             
+        if len(self.all_k_scores) <= layer_idx:
+            self.all_k_scores.append(key_score)
         else:
-            key_score[:, :, :-q_len] += self.all_attns_az_vo[layer_idx]       # accumulate: [bsz, num_heads, kv_len] -> [bsz, num_heads, kv_len+q_len]
-            self.all_attns_az_vo[layer_idx] = key_score
+            prev_key_score = self.all_k_scores[layer_idx]
+            key_score[:, :, :-q_len] += prev_key_score                        # accumulate: [bsz, num_heads, kv_len] -> [bsz, num_heads, kv_len+q_len]
+            self.all_k_scores[layer_idx] = key_score
 
-
+    @torch.no_grad()
     def evict(self, 
               num_recent_tokens, 
               num_heavy_tokens, 
@@ -200,43 +186,49 @@ class OBCScoreTracker:
 
         # select heavy tokens to keep
         recent_cutoff = seq_len - num_recent_tokens + num_coming
-        score_to_select = score[:, :, : recent_cutoff]
+        score_to_select = score[..., :recent_cutoff]
         _, keep_topk_idx = torch.topk(score_to_select, num_heavy_tokens, dim=-1)
-        keep_topk_idx = keep_topk_idx.sort().values
-        hh_mask = torch.zeros(score_to_select.shape, 
-                              dtype=torch.bool, 
-                              device=score_to_select.device).scatter(-1, keep_topk_idx, 1)
+        keep_topk_idx = keep_topk_idx.sort().values        # [bsz, num_heads, num_heavy_tokens]
 
         # update scores: remove evicted columns
         if self.use_v_score:
-            attn_to_keep = self.all_attns[layer_idx][:, :, recent_cutoff:]
-            attn_to_select = self.all_attns[layer_idx][:, :, :recent_cutoff]
-            attn_hh = attn_to_select[hh_mask].view(bsz, num_heads, num_heavy_tokens)
-            self.all_attns[layer_idx] = torch.cat([attn_hh, attn_to_keep], dim=-1)
+            self.all_a_normp[layer_idx] = take_gather(self.all_a_normp[layer_idx], keep_topk_idx, recent_cutoff)
 
             if self.use_act:
-                act_to_keep = self.all_v_norms[layer_idx][:, :, recent_cutoff:]
-                act_to_select = self.all_v_norms[layer_idx][:, :, :recent_cutoff]
-                act_hh = act_to_select[hh_mask].view(bsz, num_heads, num_heavy_tokens)
-                self.all_v_norms[layer_idx] = torch.cat([act_hh, act_to_keep], dim=-1)
+                self.all_v_normp[layer_idx] = take_gather(self.all_v_normp[layer_idx], keep_topk_idx, recent_cutoff)
 
         if self.use_k_score:
-            k_score_to_keep = self.all_attns_az_vo[layer_idx][:, :, recent_cutoff:]
-            k_score_to_select = self.all_attns_az_vo[layer_idx][:, :, :recent_cutoff]
-            k_score_hh = k_score_to_select[hh_mask].view(bsz, num_heads, num_heavy_tokens)
-            self.all_attns_az_vo[layer_idx] = torch.cat([k_score_hh, k_score_to_keep], dim=-1)
+            self.all_k_scores[layer_idx] = take_gather(self.all_k_scores[layer_idx], keep_topk_idx, recent_cutoff)
 
-        return hh_mask
+        return keep_topk_idx
     
     def reset(self):
         if self.use_v_score:
-            self.all_attns.clear()
+            self.all_a_normp.clear()
             if self.use_act:
-                self.all_v_norms.clear()
+                self.all_v_normp.clear()
         
         if self.use_k_score:
-            self.all_attns_az_vo.clear()
+            self.all_k_scores.clear()
 
+
+def take_gather(buf, keep_topk_idx, recent_cutoff):
+    """
+    Args: 
+        buf: [bsz, heads, seq_len, ...]
+        keep_topk_idx: [bsz, heads, num_hh]
+        recent_cutoff: int
+    """    
+    if buf.dim() == keep_topk_idx.dim() + 1:
+        keep_recent = buf[..., recent_cutoff:, :] 
+        keep_topk_idx = keep_topk_idx.unsqueeze(-1).expand(-1, -1, -1, buf.size(-1))  # [bsz, heads, num_hh, ...]
+        gather_dim = -2
+    else:
+        keep_recent = buf[..., recent_cutoff:]                                        # [bsz, heads, num_recent]
+        gather_dim = -1
+        
+    hh = torch.gather(buf[..., :recent_cutoff], dim=gather_dim, index=keep_topk_idx)  # [bsz, heads, num_hh, ...]
+    return torch.cat([hh, keep_recent], dim=gather_dim)                               # [bsz, heads, num_hh + num_recent, ...]
 
 
 

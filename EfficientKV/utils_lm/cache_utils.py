@@ -198,31 +198,16 @@ class OBCache(Cache):
         k = self.key_cache[layer_idx]
         v = self.value_cache[layer_idx]
 
-        keys_keep   = k[:, :, recent_cutoff:]     
-        values_keep = v[:, :, recent_cutoff:]
-
-        keys_sel   = k[:, :, :recent_cutoff]
-        values_sel = v[:, :, :recent_cutoff]
-
-        hh_mask = self.score_tracker.evict(
+        keep_topk_idx = self.score_tracker.evict(
             self.num_recent_tokens,
             self.num_heavy_tokens,
             num_coming,
             layer_idx
         ).to(k.device)
 
-        hh_keys   = keys_sel[hh_mask].view(
-                        k.size(0), k.size(1), self.num_heavy_tokens, k.size(-1))
-        hh_values = values_sel[hh_mask].view(
-                        v.size(0), v.size(1), self.num_heavy_tokens, v.size(-1))
-        
-        self.key_cache[layer_idx] = torch.cat(
-            [hh_keys, keys_keep], dim=-2
-        )
-        self.value_cache[layer_idx] = torch.cat(
-            [hh_values, values_keep], dim=-2
-        )
-    
+        self.key_cache[layer_idx] = take_gather(k, keep_topk_idx, recent_cutoff)
+        self.value_cache[layer_idx] = take_gather(v, keep_topk_idx, recent_cutoff)
+
     def reset(self):
         self.key_cache.clear()
         self.value_cache.clear()
