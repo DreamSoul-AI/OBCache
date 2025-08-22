@@ -14,14 +14,14 @@ from utils import load_model_and_tokenizer, load_kv_cache, seed_everything
 
 
 def load_data(data_name):
+    from datasets import load_dataset
     if data_name == "wikitext-2":
-        from datasets import load_dataset
         data = load_dataset('wikitext', 'wikitext-2-raw-v1', split='test')
         text = data['text']
     elif data_name == "pg19":
-        with open("../../../data/perplexity/pg19_test_10146.txt", "r", encoding="utf-8") as f:
-            text = f.read() # 57721 tokens
-        text = [text]
+        from datasets import load_dataset
+        data = load_dataset("emozilla/pg19-test", split="test")
+        text = data['text']
     return text
 
 def split_data(data, tokenizer, num_eval_tokens, num_trials):
@@ -46,7 +46,7 @@ def split_data(data, tokenizer, num_eval_tokens, num_trials):
             trial_total_seq_len = 0
             if trial_idx > num_trials:
                 break
-
+    
     return trial_data
 
 def parse_args():
@@ -133,7 +133,7 @@ def evaluate_ppl(trial_data: dict[str, list[str]],
             pbar = tqdm(total=num_eval_tokens, desc=f"Evaluating {trial_name}")
             all_text = " ".join(sentences)
             input_ids = tokenizer(all_text, return_tensors="pt").input_ids.to(model.device)
-            
+            print("Total tokens in this trial:", input_ids.size(1))
             for idx in range(input_ids.size(1)-1):
                 input_id = input_ids[:, idx:idx+1].to(model.device)
                 label = input_ids[:, idx+1:idx+2].to(model.device).view(-1)
@@ -176,11 +176,11 @@ if __name__ == "__main__":
 """
 for method in obc_value_p2 obc_key_p2 obc_value_key_p2 obc_value_key_p2_wo_cross; do
     python pred.py \
-        --save_dir ../exp_ppl_long_wo_pe_gqa_fixed/ \
+        --save_dir ../exp_ppl_long/ \
         --model_name qwen2-0.5b-instruct \
         --model_path ../../../../../Models/Qwen2-0.5B-Instruct \
         --precision fp32 \
-        --cache_type $method \
+        --cache_type obc_value_p2 \
         --special_token_num 128 \
         --recent_token_num 128 \
         --num_eval_token 30000 \
@@ -192,11 +192,11 @@ python pred.py \
         --model_name qwen2-0.5b-instruct \
         --model_path ../../../../../Models/Qwen2-0.5B-Instruct \
         --precision fp32 \
-        --cache_type obc_value_key_p2 \
+        --cache_type h2o \
         --special_token_num 128 \
         --recent_token_num 128 \
-        --num_eval_token 5000 \
-        --num_trials 5
+        --num_eval_token 20000 \
+        --num_trials 3
 
 python pred.py \
     --save_dir ../exp_ppl_long_wo_pe/ \

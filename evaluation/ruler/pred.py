@@ -53,8 +53,7 @@ def main():
 
     model, tokenizer = load_model_and_tokenizer(args.model_name_or_path, args.precision, args.hf_cache_dir)
     enable_optimal_brain_kv(model, model_name="llama" if "llama" in args.model_name_or_path.lower() else "qwen2")
-    # enable_position_shift(model, model_name="llama" if "llama" in args.model_name_or_path.lower() else "qwen2")
-    # print("Position rolling enabled")
+
     past_key_values = load_kv_cache(model, args.cache_type, 
                                     recent_ratio=args.cache_ratio/2,
                                     special_ratio=args.cache_ratio/2)

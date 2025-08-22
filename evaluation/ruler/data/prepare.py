@@ -37,7 +37,7 @@ import subprocess
 import time
 import yaml
 from pathlib import Path
-from VQ4KV.ruler_eval.data.template import Templates
+from template import Templates
 import nltk
 try:
     nltk.data.find('tokenizers/punkt')
@@ -61,6 +61,7 @@ parser.add_argument("--remove_newline_tab", action='store_true', help='remove `\
 parser.add_argument("--chunk_idx", type=int, default=0, help='index of current split chunk')
 parser.add_argument("--chunk_amount", type=int, default=1, help='size of split chunk')
 parser.add_argument("--prepare_for_ns", action='store_true')
+parser.add_argument("--hf_cache_dir", type=Path, default=None, help='cache directory for HF tokenizer')
 
 args = parser.parse_args()
 
@@ -119,7 +120,7 @@ def main():
 
     if not file_exists:
         try:
-            script = os.path.join(curr_folder, args.benchmark, f"{config['task']}.py")
+            script = os.path.join('data', args.benchmark, f"{config['task']}.py")
             additional_args = " ".join([f"--{k} {v}" for k, v in config['args'].items()])
             command = f"""python {script} \
             --save_dir  {args.save_dir} \
