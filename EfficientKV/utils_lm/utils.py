@@ -220,16 +220,18 @@ def take_gather(buf, keep_topk_idx, recent_cutoff):
         recent_cutoff: int
     """    
     if buf.dim() == keep_topk_idx.dim() + 1:
+        select_buf = buf[..., :recent_cutoff, :]                                      # [bsz, heads, recent_cutoff, ...]
         keep_recent = buf[..., recent_cutoff:, :] 
         keep_topk_idx = keep_topk_idx.unsqueeze(-1).expand(-1, -1, -1, buf.size(-1))  # [bsz, heads, num_hh, ...]
         gather_dim = -2
+
     else:
+        select_buf = buf[..., :recent_cutoff]                                         # [bsz, heads, recent_cutoff]
         keep_recent = buf[..., recent_cutoff:]                                        # [bsz, heads, num_recent]
         gather_dim = -1
-        
-    hh = torch.gather(buf[..., :recent_cutoff], dim=gather_dim, index=keep_topk_idx)  # [bsz, heads, num_hh, ...]
-    return torch.cat([hh, keep_recent], dim=gather_dim)                               # [bsz, heads, num_hh + num_recent, ...]
 
+    hh = torch.gather(select_buf, dim=gather_dim, index=keep_topk_idx)                # [bsz, heads, num_hh, ...]
+    return torch.cat([hh, keep_recent], dim=gather_dim)                               # [bsz, heads, num_hh + num_recent, ...]
 
 
 
