@@ -30,19 +30,14 @@ def load_kv_cache(
     num_special_tokens: int = 1024,
     recent_ratio: float = None,
     special_ratio: float = None,
+    use_ptb_window: bool = True, # when False, perturbation window is the entire history
+    decode_evict: bool = True,
 ):
     if method == 'sink':
         past_key_values = SinkCache(num_recent_tokens=num_recent_tokens,
                                    num_sink_tokens=num_special_tokens,
                                    recent_ratio=recent_ratio,
                                    sink_ratio=special_ratio)
-    elif method == 'h2o':
-        score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=False, p=1, use_act=False)
-        past_key_values = OBCache(score_tracker,
-                                  num_recent_tokens=num_recent_tokens,
-                                  num_heavy_tokens=num_special_tokens,
-                                  recent_ratio=recent_ratio,
-                                  heavy_ratio=special_ratio)
     elif method == 'cam':
         score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=False, p=1, use_act=False)
         past_key_values = CaMCache(score_tracker,
@@ -50,43 +45,39 @@ def load_kv_cache(
                                    evict_method='sink',
                                    num_recent_tokens=num_recent_tokens,
                                    num_sink_tokens=num_special_tokens,)
-    elif method == 'obc_value_p1':
-        score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=False, p=1, use_act=True)
-        past_key_values = OBCache(score_tracker,
-                                  num_recent_tokens=num_recent_tokens,
-                                  num_heavy_tokens=num_special_tokens,
-                                  recent_ratio=recent_ratio,
-                                  heavy_ratio=special_ratio)
-    elif method == 'obc_value_p2':
-        score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=False, p=2, use_act=True)
-        past_key_values = OBCache(score_tracker,
-                                  num_recent_tokens=num_recent_tokens,
-                                  num_heavy_tokens=num_special_tokens,
-                                  recent_ratio=recent_ratio,
-                                  heavy_ratio=special_ratio)
-    elif method == 'obc_key_p2':
-        score_tracker = OBCScoreTracker(model, use_v_score=False, use_k_score=True, p=2, use_act=True)
-        past_key_values = OBCache(score_tracker,
-                                  num_recent_tokens=num_recent_tokens,
-                                  num_heavy_tokens=num_special_tokens,
-                                  recent_ratio=recent_ratio,
-                                  heavy_ratio=special_ratio)
         
-    elif method == 'obc_value_key_p2':
-        score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=True, p=2, use_act=True)
-        past_key_values = OBCache(score_tracker,
-                                  num_recent_tokens=num_recent_tokens,
-                                  num_heavy_tokens=num_special_tokens,
-                                  recent_ratio=recent_ratio,
-                                  heavy_ratio=special_ratio)
+    elif method in ['h2o', 'obc_value_p1', 'obc_value_p2', 'obc_key_p2', 'obc_value_key_p2', 'obc_value_key_p2_wo_cross']:
+        if method == 'h2o':
+            score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=False, p=1, use_act=False,
+                                        ptb_window=num_recent_tokens if use_ptb_window else None,
+                                        ptb_window_ratio=recent_ratio if use_ptb_window else None)
+        elif method == 'obc_value_p1':
+            score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=False, p=1, use_act=True,
+                                        ptb_window=num_recent_tokens if use_ptb_window else None,
+                                        ptb_window_ratio=recent_ratio if use_ptb_window else None)
+        elif method == 'obc_value_p2':
+            score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=False, p=2, use_act=True,
+                                        ptb_window=num_recent_tokens if use_ptb_window else None,
+                                        ptb_window_ratio=recent_ratio if use_ptb_window else None)
+        elif method == 'obc_key_p2':
+            score_tracker = OBCScoreTracker(model, use_v_score=False, use_k_score=True, p=2, use_act=True,
+                                        ptb_window=num_recent_tokens if use_ptb_window else None,
+                                        ptb_window_ratio=recent_ratio if use_ptb_window else None)
+        elif method == 'obc_value_key_p2':
+            score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=True, p=2, use_act=True,
+                                        ptb_window=num_recent_tokens if use_ptb_window else None,
+                                        ptb_window_ratio=recent_ratio if use_ptb_window else None)
+        elif method == 'obc_value_key_p2_wo_cross':
+            score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=True, p=2, use_act=True, use_cross=False,
+                                        ptb_window=num_recent_tokens if use_ptb_window else None,
+                                        ptb_window_ratio=recent_ratio if use_ptb_window else None)
         
-    elif method == 'obc_value_key_p2_wo_cross':
-        score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=True, p=2, use_act=True, use_cross=False)
-        past_key_values = OBCache(score_tracker,
+        past_key_values = OBCache(score_tracker=score_tracker,
                                   num_recent_tokens=num_recent_tokens,
                                   num_heavy_tokens=num_special_tokens,
                                   recent_ratio=recent_ratio,
-                                  heavy_ratio=special_ratio)
+                                  heavy_ratio=special_ratio,
+                                  decode_evict=decode_evict)
     
     elif method == 'full':
         past_key_values = None

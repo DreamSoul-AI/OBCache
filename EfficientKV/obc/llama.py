@@ -4,7 +4,7 @@ from typing import List, Optional, Tuple, Union
 import torch
 from torch import nn
 
-from transformers.cache_utils import Cache 
+from transformers.cache_utils import Cache, DynamicCache
 from transformers.models.llama.modeling_llama import repeat_kv, apply_rotary_pos_emb
 
 
@@ -47,10 +47,11 @@ def llama_attention_forward(
         attn_weights = torch.matmul(query_states, key_states.transpose(2, 3)) / math.sqrt(self.head_dim)
         
         ## 1. additionally store pre-softmax attn_weights
-        if (past_key_value is not None) and (past_key_value.score_tracker.use_k_score):
-            qK = attn_weights.detach()  # [bsz, num_heads, q_len, kv_len]
-        else:
-            qK = None
+        if not isinstance(past_key_value, DynamicCache):
+            if past_key_value.score_tracker.use_k_score:
+                qK = attn_weights.detach()  # [bsz, num_heads, q_len, kv_len]
+            else:
+                qK = None
         
         if attention_mask is not None:  # no matter the length, we just slice it
             causal_mask = attention_mask[:, :, :, : key_states.shape[-2]]
@@ -62,10 +63,11 @@ def llama_attention_forward(
         attn_output = torch.matmul(attn_weights, value_states)
 
         ## 2. additionally store pre-o-proj attn_output
-        if (past_key_value is not None) and (past_key_value.score_tracker.use_k_score):
-            O = attn_output.detach()   # [bsz, num_heads, q_len, head_dim]
-        else:
-            O = None
+        if not isinstance(past_key_value, DynamicCache):
+            if past_key_value.score_tracker.use_k_score:
+                O = attn_output.detach()   # [bsz, num_heads, q_len, head_dim]
+            else:
+                O = None
 
         if attn_output.size() != (bsz, self.num_heads, q_len, self.head_dim):
             raise ValueError(
@@ -79,7 +81,7 @@ def llama_attention_forward(
 
         attn_output = self.o_proj(attn_output)
 
-        if past_key_value is not None:
+        if not isinstance(past_key_value, DynamicCache):
             past_key_value.score_tracker.update(
                  A  = attn_weights.detach(),
                  V  = past_key_value.value_cache[self.layer_idx].detach(),
@@ -87,8 +89,10 @@ def llama_attention_forward(
                  O  = O, 
                  layer_idx = self.layer_idx,                
             )
-            past_key_value.evict(self.layer_idx)
-            
+            kv_len = key_states.size(-2)
+            decode_evict = getattr(past_key_value, "decode_evict", True)
+            if (kv_len == q_len) or decode_evict:
+                past_key_value.evict(self.layer_idx)
 
         if not output_attentions:
             attn_weights = None
