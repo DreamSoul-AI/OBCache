@@ -50,6 +50,7 @@ class LMGenerator:
                  max_gen_length: int = 20,
                  min_gen_length: int = 1,
                  position_rolling: bool = False,
+                 stop: list[str] = None,
                  **gen_kwargs):
         """ Generate text from a given prompt with the model and cache eviction algorithms.
         Args:
@@ -91,6 +92,9 @@ class LMGenerator:
                 prompt_len += 1
 
         generated_text = self.tokenizer.decode(generated_ids, skip_special_tokens=True).strip()
+        stop_idx = min([generated_text.find(s) for s in stop if s in generated_text], default=-1) if stop is not None else -1
+        if stop_idx != -1:
+            generated_text = generated_text[:stop_idx].strip()
         return LMGenerationOutput(
             generated_ids=generated_ids,
             generated_text=generated_text,

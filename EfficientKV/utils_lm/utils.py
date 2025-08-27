@@ -116,10 +116,16 @@ class OBCScoreTracker:
             V = V.unsqueeze(2)                                                # [bsz, num_kv_heads, 1, kv_len, head_dim]
 
             az = A * qK                                                       # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len]
+
+            # ----- ||V||^2 + ||O||^2 - 2 V·O -----
+            V_sq = (V * V).sum(dim=-1)                     # [bsz, num_kv_heads, 1, kv_len]
+            O_sq = (O * O).sum(dim=-1)                     # [bsz, num_kv_heads, num_kv_groups, q_len]
+            dot  = torch.einsum('bhgqd,bhgpd->bhgqp', O, V)
+            vop = V_sq[:, :, :, None, :] + O_sq[:, :, :, :, None] - 2.0 * dot
             
-            # vo = |V_p - O_i|
-            vo = (V.unsqueeze(2) - O.unsqueeze(4))        # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len, head_dim]
-            vop = vo.pow(self.p).sum(dim=-1)              # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len]
+            # # vo = |V_p - O_i|
+            # vo = (V.unsqueeze(2) - O.unsqueeze(4))        # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len, head_dim]
+            # vop = vo.pow(self.p).sum(dim=-1)              # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len]
 
             # az_vo = (A * Z)^2  * |V_p - O_i|^2
             az_vo = az * az * vop
@@ -130,7 +136,8 @@ class OBCScoreTracker:
                 a2z = (A.pow(self.p)) * qK               # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len]
 
                 # vvo = V_p^T (V_p - O_i)                    
-                vvo = (V.unsqueeze(2) * vo).sum(dim=-1)  # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len, head_dim]
+                # vvo = (V.unsqueeze(2) * vo).sum(dim=-1)  # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len, head_dim]
+                vvo = V_sq[:, :, :, None, :] - dot         # [bsz, num_kv_heads, num_kv_groups, q_len, kv_len]  
                 a2z_vvo = 2.0 * a2z * vvo               
 
                 kv_cross = a2z_vvo.sum(dim=-2).sum(dim=-2)  # sum over q_len and num_kv_groups -> [bsz, num_kv_heads, kv_len]
@@ -140,8 +147,15 @@ class OBCScoreTracker:
 
         else:
             az = A * qK                                                       # [bsz, num_heads, q_len, kv_len]
-            vo = (V.unsqueeze(2) - O.unsqueeze(3))                            # [bsz, num_heads, q_len, kv_len, head_dim]
-            vop = vo.pow(self.p).sum(dim=-1)                                  # [bsz, num_heads, q_len, kv_len]
+            # ----- ||V||^2 + ||O||^2 - 2 V·O -----
+            V_sq = (V * V).sum(dim=-1)                     # [bsz, num_heads, kv_len]
+            O_sq = (O * O).sum(dim=-1)                     # [bsz, num_heads, q_len]
+            dot  = torch.einsum('bhqd,bhpd->bhqp', O, V)
+
+            vop = V_sq[:, :, None, :] + O_sq[:, :, :, None] - 2.0 * dot  # [bsz, num_heads, q_len, kv_len]
+
+            # vo = (V.unsqueeze(2) - O.unsqueeze(3))                            # [bsz, num_heads, q_len, kv_len, head_dim]
+            # vop = vo.pow(self.p).sum(dim=-1)                                  # [bsz, num_heads, q_len, kv_len]
 
             az_vo = az * az * vop
             key_score = az_vo.sum(dim=-2)                                     # [bsz, num_heads, kv_len]
@@ -151,11 +165,12 @@ class OBCScoreTracker:
                 a2z = (A.pow(self.p)) * qK
 
                 # vvo = V_p^T (V_p - O_i)                    
-                vvo = (V.unsqueeze(2) * vo                                    # [bsz, num_heads, q_len, kv_len, head_dim]
-                       ).sum(dim=-1)                       
+                # vvo = (V.unsqueeze(2) * vo                                    # [bsz, num_heads, q_len, kv_len, head_dim]
+                #        ).sum(dim=-1)             
+                vvo = V_sq[:, :, None, :] - dot                                 # [bsz, num_heads, q_len, kv_len]          
                 
                 a2z_vvo = 2.0 * a2z * vvo
-                kv_cross = a2z_vvo.sum(dim=-2)                                # [bsz, num_heads, kv_len]
+                kv_cross = a2z_vvo.sum(dim=-2)                                  # [bsz, num_heads, kv_len]
             
             else:
                 kv_cross = 0
