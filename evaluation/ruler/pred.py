@@ -10,29 +10,40 @@ from transformers import AutoTokenizer, AutoModelForCausalLM
 
 sys.path.append("../../EfficientKV")
 from utils_lm.cache_utils import *
-from utils_lm.generation_utils import LMGenerator
 from obc.utils import enable_optimal_brain_kv
 from position_shift.utils import enable_optimal_brain_kv_w_position_shift
 from utils import load_model_and_tokenizer, load_kv_cache, seed_everything
 
 
 def process(
-    lm_generator: LMGenerator,
-    past_key_values,
+    model,
+    tokenizer,
     prompt,
+    past_key_values,
     tokens_to_generate: int = 128,
+    stop: list[str] = [""],
 ):  
-    prompt = lm_generator.tokenizer.apply_chat_template([
-                {"role": "system", "content": "You are a helpful assistant."},
-                {"role": "user", "content": prompt},
-            ], tokenize=False, add_generation_prompt=True)
+    model_inputs = tokenizer([prompt], return_tensors="pt")
+    generated_ids = model.generate(
+                            model_inputs.input_ids.to(model.device), 
+                            past_key_values=past_key_values,
+                            max_new_tokens=tokens_to_generate,
+                            do_sample=False,
+                            stop_strings=stop,
+                            tokenizer=tokenizer)
+    generated_ids = [
+    output_ids[len(input_ids):] for input_ids, output_ids in zip(model_inputs.input_ids, generated_ids)
+    ]
+    response = tokenizer.batch_decode(generated_ids, skip_special_tokens=True)[0]
+    return response
 
-    outputs = lm_generator.generate(
-                            prompt, 
-                            past_key_values,
-                            max_gen_length=tokens_to_generate,
-                            do_sample=False)
-    return outputs.generated_text
+def make_prompt(model_name, prompt):
+    if "llama" in model_name.lower():
+        # prompt = f"[INST]\n{prompt}\n[/INST]"
+        prompt = f"<s>[INST] <<SYS>>\nYou are a helpful assistant.\n<</SYS>>\n\n{prompt} [/INST]"
+    # elif "qwen" in model_name.lower():
+    #     prompt = f"""<s>[INST] {prompt} [/INST]"""
+    return prompt
 
 def main():
     import argparse
@@ -55,15 +66,14 @@ def main():
     enable_optimal_brain_kv(model, model_name="llama" if "llama" in args.model_name_or_path.lower() else "qwen2")
 
     past_key_values = load_kv_cache(model, args.cache_type, 
-                                    recent_ratio=args.cache_ratio/2,
-                                    special_ratio=args.cache_ratio/2)
+                                    recent_ratio=0.05 * args.cache_ratio,
+                                    special_ratio=0.95 * args.cache_ratio,
+                                    use_ptb_window=True)
     print("Model, tokenizer, cache algorithm loaded")
     print("Cache: ", past_key_values)
     model.eval()
     model = model.to(args.device)
     print(f"Model moved to {args.device}")
-    lm_generator = LMGenerator(model, tokenizer)
-
 
     assert args.data_path.endswith('.jsonl'), "The input file should be a jsonl file."
     benchmark_name = args.data_path.split("/")[-2]
@@ -78,11 +88,14 @@ def main():
         with torch.no_grad():
             for item in tqdm(data, total=len(data), desc="Inferring NIAH..."):
                 prompt = item['input']
+                prompt = make_prompt(args.model_name_or_path, prompt)
                 pred = process(
-                    lm_generator,
+                    model, 
+                    tokenizer,
+                    prompt,
                     past_key_values=past_key_values,
-                    prompt=prompt,
-                    tokens_to_generate=128
+                    tokens_to_generate=128,
+                    stop=["[/INST]"],
                 )
                 if past_key_values is not None:
                     past_key_values.reset()

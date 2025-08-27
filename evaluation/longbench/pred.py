@@ -17,8 +17,8 @@ import argparse
 import sys
 sys.path.append("../../EfficientKV")
 from utils_lm.cache_utils import *
-from utils_lm.generation_utils import LMGenerator
-from position_shift.utils import enable_position_shift
+from obc.utils import enable_optimal_brain_kv
+from position_shift.utils import enable_optimal_brain_kv_w_position_shift
 from utils import load_model_and_tokenizer, load_kv_cache, seed_everything
 
 
@@ -47,7 +47,7 @@ def parse_args(args=None):
     parser.add_argument("--e", action="store_true", help="Evaluate on LongBench-E")
     parser.add_argument("--task", type=str, help="task name", required=True)
 
-    parser.add_argument("--cache_type", type=str, required=True, choices=["h2o", "obc_p1", "obc_p2", "full"])
+    parser.add_argument("--cache_type", type=str, required=True)
     parser.add_argument("--cache_ratio", type=float, default=0.8, help="cache ratio")
 
     parser.add_argument("--num_samples", type=int, default=None, help="number of samples to predict, default is None (predict all samples)")
@@ -151,27 +151,24 @@ def get_pred(
             ):  # prevent illegal output on samsum (model endlessly repeat "\nDialogue"), might be a prompting issue
                 assert False
             else:
-                # with torch.no_grad():
-                #     output = model.generate(
-                #         **input,
-                #         max_new_tokens=max_gen,
-                #         num_beams=1,
-                #         do_sample=False,
-                #         temperature=1.0,
-                #         past_key_values=past_key_values,
-                #         use_cache=True,
-                #         return_dict_in_generate=True,
-                #         output_attentions=True,
-                #     )[0]
-                lm_generator = LMGenerator(model, tokenizer)
-                outputs = lm_generator.generate(
-                            prompt, 
-                            past_key_values,
-                            max_gen_length=max_gen,
-                            do_sample=False)
-                pred = outputs.generated_text
-                if past_key_values is not None:
-                    past_key_values.reset()
+                with torch.no_grad():
+                    model_inputs = tokenizer([prompt], return_tensors="pt")
+                    generated_ids = model.generate(
+                                        model_inputs.input_ids.to(model.device), 
+                                        past_key_values=past_key_values,
+                                        use_cache=True,
+                                        max_new_tokens=max_gen,
+                                        do_sample=False,
+                                        temperature=1.0,
+                                        num_beams=1,
+                                        )
+                    generated_ids = [
+                    output_ids[len(input_ids):] for input_ids, output_ids in zip(model_inputs.input_ids, generated_ids)
+                    ]
+                    pred = tokenizer.batch_decode(generated_ids, skip_special_tokens=True)[0]
+
+                    if past_key_values is not None:
+                        past_key_values.reset()
 
             # pred = tokenizer.decode(output[0][context_length:], skip_special_tokens=True)
             pred = post_process(pred, model_name)
@@ -190,16 +187,6 @@ def get_pred(
     return preds
 
 
-def load_model_and_tokenizer(path, model_name, device, precision="fp16", cache_dir=None):
-    tokenizer = AutoTokenizer.from_pretrained(path, trust_remote_code=True, cache_dir=cache_dir)
-    model = AutoModelForCausalLM.from_pretrained(
-        path, trust_remote_code=True, attn_implementation='eager',
-        torch_dtype=torch.float16 if precision == "fp16" else torch.bfloat16 if precision == "bf16" else torch.float32, cache_dir=cache_dir
-    ).to(device)
-    model = model.eval()
-    return model, tokenizer
-
-
 if __name__ == "__main__":
     seed_everything(42)
     args = parse_args()
@@ -209,15 +196,18 @@ if __name__ == "__main__":
     model_name = args.model
     
     model, tokenizer = load_model_and_tokenizer(
-        model2path[model_name], model_name, device, args.precision, args.hf_cache_dir
-    )
-    # enable_position_shift(model, model_name="llama" if "llama" in args.model_name.lower() else "qwen2")
-    # print("Position rolling enabled")
+        model2path[model_name], args.precision, args.hf_cache_dir)
+    
+    enable_optimal_brain_kv(model, model_name="llama" if "llama" in model_name.lower() else "qwen2")
     past_key_values = load_kv_cache(model, args.cache_type, 
-                                    recent_ratio=args.cache_ratio/2,
-                                    special_ratio=args.cache_ratio/2)
+                                    recent_ratio=0.05 * args.cache_ratio,
+                                    special_ratio=0.95 * args.cache_ratio,
+                                    use_ptb_window=True)
     print("Model, tokenizer, cache algorithm loaded")
     print("Cache: ", past_key_values)
+    model.eval()
+    model = model.to(device)
+    print(f"Model moved to {device}")
     
     max_length = model2maxlen[model_name]
     if args.e:
@@ -253,8 +243,8 @@ if __name__ == "__main__":
             if not os.path.exists(f"{output_dir}/{model_name}"):
                 os.makedirs(f"{output_dir}/{model_name}")
             out_path = f"{output_dir}/{model_name}/{dataset}.jsonl"
-            if args.method != "full":
-                out_path = f"{output_dir}/{model_name}/{dataset}-{args.method}-cr{args.cr}.jsonl"
+            if args.cache_type != "full":
+                out_path = f"{output_dir}/{model_name}/{dataset}-{args.cache_type}-cr{args.cache_ratio}.jsonl"
             else:
                 out_path = f"{output_dir}/{model_name}/{dataset}-full.jsonl"
         else:
@@ -264,8 +254,8 @@ if __name__ == "__main__":
             data = load_dataset("THUDM/LongBench", dataset, split="test")
             if not os.path.exists(f"{output_dir}/{model_name}"):
                 os.makedirs(f"{output_dir}/{model_name}")
-            if args.method != "full":
-                out_path = f"{output_dir}/{model_name}/{dataset}-{args.method}-cr{args.cr}.jsonl"
+            if args.cache_type != "full":
+                out_path = f"{output_dir}/{model_name}/{dataset}-{args.cache_type}-cr{args.cache_ratio}.jsonl"
             else:
                 out_path = f"{output_dir}/{model_name}/{dataset}-full.jsonl"
 
