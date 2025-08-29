@@ -1,4 +1,5 @@
 import torch
+import math
 
 from typing import List, Tuple
 
@@ -11,9 +12,9 @@ class OBCScoreTracker:
                  p=2, 
                  use_act=True,
                  use_cross=True,
-                 ptb_window=None, # minimize output perturbation starting from -ptb_window: tokens
+                 ptb_window=None, # minimize output perturbation starting from `-ptb_window : ...` tokens
                  ptb_window_ratio=None, # ratio version of ptb_window
-                 ptb_is_recent=False # minimize output perturbation on the most recent ptb_window tokens
+                 ptb_is_recent=False # minimize output perturbation on the most recent ptb_window tokens (need store full attn matrix)
                  ):
 
         self.use_v_score = use_v_score
@@ -55,7 +56,7 @@ class OBCScoreTracker:
         return score # [bsz, num_heads, kv_len]
 
     @torch.no_grad()
-    def update(self, A, V, qK, O, layer_idx):
+    def update(self, A, V, qK, O, Q=None, K=None, layer_idx=0):
         """ Update attention scores and activation norms.
         Args:
             A (tensor): attn_weights of shape [bsz, num_heads, q_len, kv_len+q_len]
@@ -64,6 +65,21 @@ class OBCScoreTracker:
             O (tensor): pre-o-proj attn_output of shape [bsz, num_heads, q_len, head_dim]
             layer_idx (int): index of the layer to update
         """
+        if A is None or qK is None: # prefill w/ flashattn: manually compute attn_weights (adapted from SnapKV)
+            if hasattr(self, 'ptb_window'):
+                Q = Q[..., -self.ptb_window:, :]
+            qK = torch.matmul(Q, K.transpose(2, 3)) / math.sqrt(Q.size(-1))
+            mask = torch.full((Q.size(-2), Q.size(-2)), torch.finfo(qK.dtype).min, device=qK.device)
+            mask_cond = torch.arange(mask.size(-1), device=qK.device)
+            mask.masked_fill_(mask_cond < (mask_cond + 1).view(mask.size(-1), 1), 0)
+            # print('mask', mask)
+            mask = mask.to(qK.device)
+            attention_mask = mask[None, None, :, :]
+
+            A = qK[:, :, -Q.size(-2):, -Q.size(-2):] + attention_mask
+            A = torch.nn.functional.softmax(A, dim=-1, dtype=torch.float32).to(Q.dtype)
+            # 1/0
+
         if self.use_v_score:
             self.v_update(A, V, layer_idx=layer_idx)
 
