@@ -68,10 +68,11 @@ class OBCScoreTracker:
             layer_idx (int): index of the layer to update
         """
         if A is None and qK is None: # prefill w/ flashattn: manually compute attn_weights (adapted from SnapKV)
-            Q = Q.transpose(1, 2)  # [bsz, num_heads, q_len, head_dim]
-            K = K.transpose(1, 2)  # [bsz, num_heads, kv_len, head_dim]
             if hasattr(self, 'ptb_window'):
                 Q = Q[..., -self.ptb_window:, :]
+                if O is not None:
+                    O = O[..., -self.ptb_window:, :]
+            
             qK = torch.matmul(Q, K.transpose(2, 3)) / math.sqrt(Q.size(-1))
             mask = torch.full((Q.size(-2), Q.size(-2)), torch.finfo(qK.dtype).min, device=qK.device)
             mask_cond = torch.arange(mask.size(-1), device=qK.device)
@@ -81,30 +82,37 @@ class OBCScoreTracker:
 
             A = qK
             A[:, :, -Q.size(-2):, -Q.size(-2):] += attention_mask
-            A = torch.nn.functional.softmax(A, dim=-1, dtype=torch.float32).to(Q.dtype) # [bsz, num_heads, q_len (ptb_window), kv_len]
+            A = torch.nn.functional.softmax(A, dim=-1, dtype=torch.float32).to(Q.dtype) # [bsz, num_heads, q_len (ptb_window), kv_len=q_len]
+
+            q_len = A.size(-1)
+        
+        else:
+            _, _, q_len, kv_len = A.shape
+            if q_len == kv_len and hasattr(self, 'ptb_window'): # prefill
+                A = A[..., -self.ptb_window:, :]
+                if qK is not None:
+                    qK = qK[..., -self.ptb_window:, :]
+                if O is not None:
+                    O = O[..., -self.ptb_window:, :]
 
         if self.use_v_score:
-            self.v_update(A, V, layer_idx=layer_idx)
+            self.v_update(A, V, q_len, layer_idx=layer_idx)
 
         if self.use_k_score:
-            self.k_update(A, V, qK, O, layer_idx=layer_idx)
+            self.k_update(A, V, qK, O, q_len, layer_idx=layer_idx)
 
     @torch.no_grad()
-    def v_update(self, A, V, layer_idx):
+    def v_update(self, A, V, q_len, layer_idx):
         """ Update attention scores and activation norms for isolated value pruning
         Args:
-            A (tensor): attn_weights of shape [bsz, num_attn_heads, q_len, kv_len+q_len]
+            A (tensor): attn_weights of shape [bsz, num_attn_heads, q_len (ptb_window), kv_len+q_len]
             V (tensor): value_states of shape [bsz, num_attn_heads, kv_len+q_len, head_dim]
             layer_idx (int): index of the layer to update
         """
-        bsz, num_heads, q_len, kv_len = A.shape
-        if q_len == kv_len and hasattr(self, 'ptb_window'): # prefill
-            A = A[..., -self.ptb_window:, :]
-        
         if not self.ptb_is_recent:
             A_normp = A.pow(self.p).sum(-2)                                        # sum over q_len [bsz, num_attn_heads, kv_len]
         else:
-            A_normp = A                                                           
+            A_normp = A                                                          
 
         if len(self.all_a_normp) <= layer_idx:
             self.all_a_normp.append(A_normp)
@@ -127,7 +135,7 @@ class OBCScoreTracker:
                 V_normp = V[..., -q_len:, :].abs().sum(dim=-1)              # [bsz, num_heads, q_len]
             else:
                 V_normp = V[..., -q_len:, :].pow(self.p).sum(dim=-1)        # [bsz, num_heads, q_len]
-
+            
             if len(self.all_v_normp) <= layer_idx:
                 self.all_v_normp.append(V_normp)
             else:
@@ -135,7 +143,7 @@ class OBCScoreTracker:
                 self.all_v_normp[layer_idx] = V_normp                       # [bsz, num_heads, kv_len] -> [bsz, num_heads, kv_len+q_len]
 
     @torch.no_grad()
-    def k_update(self, A, V, qK, O, layer_idx):
+    def k_update(self, A, V, qK, O, q_len, layer_idx):
         """ Update attention scores and activation norms for isolated value pruning
         Args:
             A (tensor): attn_weights of shape [bsz, num_attn_heads, q_len, kv_len+q_len]
@@ -144,12 +152,6 @@ class OBCScoreTracker:
             O (tensor): pre-o-proj attn_output of shape [bsz, num_attn_heads, q_len, head_dim]
             layer_idx (int): index of the layer to update
         """
-        bsz, num_heads, q_len, kv_len = A.shape
-        if q_len == kv_len and hasattr(self, 'ptb_window'):
-            A = A[..., -self.ptb_window:, :]
-            qK = qK[..., -self.ptb_window:, :]
-            O = O[..., -self.ptb_window:, :]
-
         # az_vo: key isolated pruning score
         az = A * qK                                             # [bsz, num_heads, q_len, kv_len]
 

@@ -53,15 +53,16 @@ def llama_flashattention2_forward(
             cos, sin = position_embeddings
         query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
 
+        # move ahead to handle GQA models
+        key_states = repeat_kv(key_states, self.num_key_value_groups)
+        value_states = repeat_kv(value_states, self.num_key_value_groups)
+
         if past_key_value is not None:
             # sin and cos are specific to RoPE models; cache_position needed for the static cache
             cache_kwargs = {"sin": sin, "cos": cos, "cache_position": cache_position}
             key_states, value_states = past_key_value.update(key_states, value_states, self.layer_idx, cache_kwargs)
         
         kv_len = key_states.size(-2)
-
-        key_states = repeat_kv(key_states, self.num_key_value_groups)
-        value_states = repeat_kv(value_states, self.num_key_value_groups)
         if kv_len == q_len: # prefill w/ flashattn
             # TODO: These transpose are quite inefficient but Flash Attention requires the layout [batch_size, sequence_length, num_heads, head_dim]. We would need to refactor the KV cache
             # to be able to avoid many of these transpose/reshape/view.
@@ -115,9 +116,9 @@ def llama_flashattention2_forward(
                     A  = None,
                     V  = past_key_value.value_cache[self.layer_idx].detach(),
                     qK = None,
-                    O  = attn_output.transpose(1, 2).contiguous().detach(), 
-                    Q  = query_states.detach(),
-                    K  = key_states.detach(),
+                    O  = attn_output.transpose(1, 2).contiguous().detach() if past_key_value.score_tracker.use_k_score else None, 
+                    Q  = query_states.transpose(1, 2).contiguous().detach(),
+                    K  = key_states.transpose(1, 2).contiguous().detach(),
                     layer_idx = self.layer_idx,                
                 )
                 past_key_value.evict(self.layer_idx)
@@ -170,8 +171,6 @@ def llama_flashattention2_forward(
 
             if not output_attentions:
                 attn_weights = None
-
-
         
         attn_output = attn_output.reshape(bsz, q_len, -1).contiguous()
         attn_output = self.o_proj(attn_output)
