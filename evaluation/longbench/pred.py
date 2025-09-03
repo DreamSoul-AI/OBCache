@@ -17,8 +17,7 @@ import argparse
 import sys
 sys.path.append("../../EfficientKV")
 from utils_lm.cache_utils import *
-from obc.utils import enable_optimal_brain_kv
-from position_shift.utils import enable_optimal_brain_kv_w_position_shift
+from obc.utils import enable_optimal_brain_kv, enable_optimal_brain_kv_flashattn2
 from utils import load_model_and_tokenizer, load_kv_cache, seed_everything
 
 
@@ -28,6 +27,20 @@ def parse_args(args=None):
         "--model",
         type=str,
         default=None,
+        choices=[
+            "Llama-2-7b-chat-4k",
+            "Llama-2-7B-32K-Instruct",
+            "Llama-3-8B-Instruct-8k",
+            "Llama-3.1-8B-Instruct-128k",
+            "longchat-v1.5-7b-32k",
+            "xgen-7b-8k",
+            "internlm-7b-8k",
+            "chatglm2-6b",
+            "chatglm2-6b-32k",
+            "chatglm3-6b-32k",
+            "vicuna-v1.5-7b-16k",
+            "Mistral-7B-Instruct-v0.3",
+        ],
     )
     parser.add_argument("--precision", type=str, default="fp16", choices=["fp16", "bf16", "fp32"], help="Model precision")
     parser.add_argument("--hf_cache_dir", type=str, default=None, help="Huggingface cache directory")
@@ -41,6 +54,7 @@ def parse_args(args=None):
     parser.add_argument("--use_ptb_window", action="store_true")
     parser.add_argument("--use_pooling", action="store_true")
     parser.add_argument("--prefill_evict_only", action="store_true", help="only evict prefill cache, not during decoding")
+    parser.add_argument("--flash_attn", action="store_true", help="use flash attention for prefilling")
 
     parser.add_argument("--num_samples", type=int, default=None, help="number of samples to predict, default is None (predict all samples)")
     parser.add_argument("--save_dir", type=str, default="pred", help="directory to save predictions")
@@ -55,15 +69,12 @@ def build_chat(tokenizer, prompt, model_name):
         prompt = tokenizer.build_prompt(prompt)
     elif "longchat" in model_name or "vicuna" in model_name:
         from fastchat.model import get_conversation_template
-
         conv = get_conversation_template("vicuna")
         conv.append_message(conv.roles[0], prompt)
         conv.append_message(conv.roles[1], None)
         prompt = conv.get_prompt()
-    elif "llama2" in model_name:
-        prompt = f"[INST]{prompt}[/INST]"
-    elif "llama3" in model_name:
-        prompt = "..."
+    elif "llama-2" in model_name.lower():
+        prompt = f"[INST]\n{prompt}\n[/INST]"
     elif "xgen" in model_name:
         header = (
             "A chat between a curious human and an artificial intelligence assistant. "
@@ -72,16 +83,6 @@ def build_chat(tokenizer, prompt, model_name):
         prompt = header + f" ### Human: {prompt}\n###"
     elif "internlm" in model_name:
         prompt = f"<|User|>:{prompt}<eoh>\n<|Bot|>:"
-
-    elif "qwen" in model_name:
-        prompt = tokenizer.apply_chat_template(
-            [
-                {"role": "system", "content": "You are a helpful assistant."},
-                {"role": "user", "content": prompt},
-            ],
-            tokenize=False,
-            add_generation_prompt=True,
-        )
     return prompt
 
 
@@ -90,6 +91,21 @@ def post_process(response, model_name):
         response = response.strip().replace("Assistant:", "")
     elif "internlm" in model_name:
         response = response.split("<eoa>")[0]
+    elif "llama-3" in model_name.lower():
+        response = (
+            response.split(".assistant")[0]
+            .split("\n\nQuestion")[0]
+            .split("</s>")[0]
+            .strip()
+        )
+    elif "Llama-2-7B-32K-Instruct" in model_name:
+        response = (
+            response.split("(Document")[0]
+            .split("\n\nQuestion")[0]
+            .split("\n\nAnswer")[0]
+            .split("(Passage")[0]
+            .strip()
+        )
     return response
 
 
@@ -133,16 +149,7 @@ def get_pred(
             ]:  # chat models are better off without build prompts on these tasks
                 prompt = build_chat(tokenizer, prompt, model_name)
 
-            # if "chatglm3" in model_name:
-            #     input = prompt.to(device)
-            # else:
-            #     input = tokenizer(prompt, truncation=False, return_tensors="pt").to(device)
-
-            # context_length = input.input_ids.shape[-1]
-
-            if (
-                dataset == "samsum"
-            ):  # prevent illegal output on samsum (model endlessly repeat "\nDialogue"), might be a prompting issue
+            if dataset == "samsum":  # prevent illegal output on samsum (model endlessly repeat "\nDialogue"), might be a prompting issue
                 assert False
             else:
                 with torch.no_grad():
@@ -164,7 +171,6 @@ def get_pred(
                     if past_key_values is not None:
                         past_key_values.reset()
 
-            # pred = tokenizer.decode(output[0][context_length:], skip_special_tokens=True)
             pred = post_process(pred, model_name)
             
             result = {
@@ -192,12 +198,19 @@ if __name__ == "__main__":
     model, tokenizer = load_model_and_tokenizer(
         model2path[model_name], args.precision, args.hf_cache_dir)
     
-    enable_optimal_brain_kv(model, model_name="llama" if "llama" in model_name.lower() else "qwen2")
+    if not args.flash_attn:
+        enable_optimal_brain_kv(model, model_name="llama" if "llama" in model_name.lower() else "qwen2")
+    else:
+        enable_optimal_brain_kv_flashattn2(model, model_name="llama" if "llama" in model_name.lower() else "qwen2")
+        print("Enabled flash-attn2 for prefilling")
+    
+    recent_ratio = 0.05 * args.cache_ratio if args.cache_ratio is not None else None
+    special_ratio = 0.95 * args.cache_ratio if args.cache_ratio is not None else None
     past_key_values = load_kv_cache(model, args.cache_type, 
                                     num_recent_tokens=args.num_recent,
                                     num_special_tokens=args.num_special,
-                                    recent_ratio=0.05 * args.cache_ratio if args.cache_ratio is not None else None,
-                                    special_ratio=0.95 * args.cache_ratio if args.cache_ratio is not None else None,
+                                    recent_ratio=recent_ratio,
+                                    special_ratio=special_ratio,
                                     use_ptb_window=args.use_ptb_window,
                                     use_pooling=args.use_pooling,
                                     decode_evict=args.prefill_evict_only,
@@ -232,42 +245,28 @@ if __name__ == "__main__":
     dataset2maxlen = json.load(open("config/dataset2maxlen.json", "r"))
     # predict on each dataset
     
-    
     for dataset in datasets:
         if args.e:
             output_dir = os.path.join(args.save_dir, "pred_e")
-            os.makedirs(output_dir, exist_ok=True)
-
-            data = load_dataset("THUDM/LongBench", f"{dataset}_e", split="test")
-            if not os.path.exists(f"{output_dir}/{model_name}"):
-                os.makedirs(f"{output_dir}/{model_name}")
-            out_path = f"{output_dir}/{model_name}/{dataset}.jsonl"
-            if args.cache_type != "full":
-                if args.cache_ratio is not None:
-                    out_path = f"{output_dir}/{model_name}/{dataset}-{args.cache_type}-cr{args.cache_ratio}.jsonl"
-                else:
-                    out_path = f"{output_dir}/{model_name}/{dataset}-{args.cache_type}-{args.num_special}+{args.num_recent}.jsonl"
-            else:
-                out_path = f"{output_dir}/{model_name}/{dataset}-full.jsonl"
         else:
             output_dir = os.path.join(args.save_dir, "pred")
-            os.makedirs(output_dir, exist_ok=True)
 
-            data = load_dataset("THUDM/LongBench", dataset, split="test")
-            if not os.path.exists(f"{output_dir}/{model_name}"):
-                os.makedirs(f"{output_dir}/{model_name}")
-            if args.cache_type != "full":
-                if args.cache_ratio is not None:
-                    out_path = f"{output_dir}/{model_name}/{dataset}-{args.cache_type}-cr{args.cache_ratio}.jsonl"
-                else:
-                    out_path = f"{output_dir}/{model_name}/{dataset}-{args.cache_type}-{args.num_special}+{args.num_recent}.jsonl"
-            else:
-                out_path = f"{output_dir}/{model_name}/{dataset}-full.jsonl"
+        os.makedirs(output_dir, exist_ok=True)
+        data = load_dataset("THUDM/LongBench", f"{dataset}_e" if args.e else dataset, split="test")
 
-        if args.num_samples is not None:
-            dataset_samples = len(data)
-            data = data[:args.num_samples]
-            print(f"Using subset {args.num_samples}/{dataset_samples} samples for prediction on {dataset}.")
+        exp_name = model_name
+        exp_name += "-wo_ptb_window" if not args.use_ptb_window else ""
+        exp_name += "-maxpool" if args.use_pooling else ""
+        exp_name += "-prefill_evict_only" if args.prefill_evict_only else ""
+
+        if args.cache_ratio is not None:
+            exp_name += f"-{special_ratio}+{recent_ratio}"
+        else:
+            exp_name += f"-{args.num_special}+{args.num_recent}"
+
+        out_path = f"{output_dir}/{exp_name}"
+        os.makedirs(out_path, exist_ok=True)
+        out_path = f"{out_path}/{dataset}-{args.cache_type}.jsonl"
 
         prompt_format = dataset2prompt[dataset]
         max_gen = dataset2maxlen[dataset]

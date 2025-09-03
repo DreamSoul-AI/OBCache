@@ -1,13 +1,11 @@
 SAVE_DIR=../exp_longbench
 
-TASKS=("qasper" "narrativeqa" "hotpotqa" "multifieldqa_en" "triviaqa")
-# TASKS=("lcc" "repobench-p" "passage_count" "passage_retrieval_en")
-model=llama2-7b-chat-4k
+TASKS=("qasper" "narrativeqa" "hotpotqa" "multifieldqa_en" "triviaqa" "lcc" "repobench-p" "passage_retrieval_en" "passage_count" "gov_report" "2wikimqa" "musique")
+model=Llama-2-7b-chat-4k
 hf_cache_dir=../../../llm_ckpts
+METHODS=("h2o" "obc_value_p2" "obc_key_p2" "obc_value_key_p2")
 
 CRS=(0.2)
-METHODS=("h2o" "obc_value_p2" "obc_key_p2")
-
 for task in "${TASKS[@]}"
 do
     for cr in "${CRS[@]}"; do
@@ -36,6 +34,7 @@ do
             --use_pooling \
             --prefill_evict_only \
             --hf_cache_dir ${hf_cache_dir} --precision fp16 \
+            --flash_attn \
             --save_dir ${SAVE_DIR}
     done
 done
