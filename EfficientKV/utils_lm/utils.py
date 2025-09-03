@@ -68,6 +68,8 @@ class OBCScoreTracker:
             layer_idx (int): index of the layer to update
         """
         if A is None and qK is None: # prefill w/ flashattn: manually compute attn_weights (adapted from SnapKV)
+            Q = Q.transpose(1, 2)  # [bsz, num_heads, q_len, head_dim]
+            K = K.transpose(1, 2)  # [bsz, num_heads, kv_len, head_dim]
             if hasattr(self, 'ptb_window'):
                 Q = Q[..., -self.ptb_window:, :]
             qK = torch.matmul(Q, K.transpose(2, 3)) / math.sqrt(Q.size(-1))
@@ -77,8 +79,9 @@ class OBCScoreTracker:
             mask = mask.to(qK.device)
             attention_mask = mask[None, None, :, :]
 
-            A = qK[:, :, -Q.size(-2):, -Q.size(-2):] + attention_mask
-            A = torch.nn.functional.softmax(A, dim=-1, dtype=torch.float32).to(Q.dtype)
+            A = qK
+            A[:, :, -Q.size(-2):, -Q.size(-2):] += attention_mask
+            A = torch.nn.functional.softmax(A, dim=-1, dtype=torch.float32).to(Q.dtype) # [bsz, num_heads, q_len (ptb_window), kv_len]
 
         if self.use_v_score:
             self.v_update(A, V, layer_idx=layer_idx)

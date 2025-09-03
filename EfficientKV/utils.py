@@ -10,12 +10,13 @@ from utils_lm.cache_utils import *
 def load_model_and_tokenizer( 
                 model_name_or_path,
                 precision="fp16",
-                hf_cache_dir=None
+                hf_cache_dir=None,
+                flash_attn=False,
                 ):
 
     tokenizer = AutoTokenizer.from_pretrained(model_name_or_path, trust_remote_code=True, cache_dir=hf_cache_dir)
     model = AutoModelForCausalLM.from_pretrained(model_name_or_path, 
-                                                 attn_implementation="eager",
+                                                 attn_implementation="eager" if not flash_attn else "flash_attention_2",
                                                  torch_dtype=torch.float16 if precision == "fp16" else torch.bfloat16 if precision == "bf16" else torch.float32,
                                                  trust_remote_code=True,
                                                  cache_dir=hf_cache_dir)
