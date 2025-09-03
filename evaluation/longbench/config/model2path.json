@@ -1,5 +1,6 @@
 {
     "llama2-7b-chat-4k": "meta-llama/Llama-2-7b-chat-hf",
+    "llama3-8b-instruct-8k": "meta-llama/Llama-3-8B-Instruct",
     "qwen2-0.5b-instruct": "Qwen2/Qwen2-0.5B-Instruct",
     "longchat-v1.5-7b-32k": "lmsys/longchat-7b-v1.5-32k",
     "xgen-7b-8k": "Salesforce/xgen-7b-8k-inst",

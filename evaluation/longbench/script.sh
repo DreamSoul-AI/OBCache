@@ -21,11 +21,20 @@ do
 done
 
 for task in "${TASKS[@]}"
-do
+do  
+    python -u pred.py \
+            --model ${model} --task ${task} \
+            --cache_type full \
+            --hf_cache_dir ${hf_cache_dir} --precision fp16 \
+            --save_dir ${SAVE_DIR}
+    
     for method in "${METHODS[@]}"; do
         python -u pred.py \
             --model ${model} --task ${task} \
-            --cache_type ${method} --num_recent 32 --num_special 4064 \
+            --cache_type ${method} --num_recent 32 --num_special 992 \
+            --use_ptb_window \
+            --use_pooling \
+            --prefill_evict_only \
             --hf_cache_dir ${hf_cache_dir} --precision fp16 \
             --save_dir ${SAVE_DIR}
     done

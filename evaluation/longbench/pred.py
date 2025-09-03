@@ -28,19 +28,6 @@ def parse_args(args=None):
         "--model",
         type=str,
         default=None,
-        choices=[
-            "qwen2-0.5b-instruct",
-            "llama2-7b-chat-4k",
-            "longchat-v1.5-7b-32k",
-            "xgen-7b-8k",
-            "internlm-7b-8k",
-            "chatglm2-6b",
-            "chatglm2-6b-32k",
-            "chatglm3-6b-32k",
-            "vicuna-v1.5-7b-16k",
-            "Mistral-7B-Instruct-v0.3",
-            "Meta-Llama-3.1-8B-Instruct",
-        ],
     )
     parser.add_argument("--precision", type=str, default="fp16", choices=["fp16", "bf16", "fp32"], help="Model precision")
     parser.add_argument("--hf_cache_dir", type=str, default=None, help="Huggingface cache directory")
@@ -49,8 +36,11 @@ def parse_args(args=None):
 
     parser.add_argument("--cache_type", type=str, required=True)
     parser.add_argument("--num_recent", type=int, default=32)
-    parser.add_argument("--num_special", type=int, default=4064)
+    parser.add_argument("--num_special", type=int, default=992)
     parser.add_argument("--cache_ratio", type=float, default=None, help="cache ratio")
+    parser.add_argument("--use_ptb_window", action="store_true")
+    parser.add_argument("--use_pooling", action="store_true")
+    parser.add_argument("--prefill_evict_only", action="store_true", help="only evict prefill cache, not during decoding")
 
     parser.add_argument("--num_samples", type=int, default=None, help="number of samples to predict, default is None (predict all samples)")
     parser.add_argument("--save_dir", type=str, default="pred", help="directory to save predictions")
@@ -72,6 +62,8 @@ def build_chat(tokenizer, prompt, model_name):
         prompt = conv.get_prompt()
     elif "llama2" in model_name:
         prompt = f"[INST]{prompt}[/INST]"
+    elif "llama3" in model_name:
+        prompt = "..."
     elif "xgen" in model_name:
         header = (
             "A chat between a curious human and an artificial intelligence assistant. "
@@ -206,9 +198,10 @@ if __name__ == "__main__":
                                     num_special_tokens=args.num_special,
                                     recent_ratio=0.05 * args.cache_ratio if args.cache_ratio is not None else None,
                                     special_ratio=0.95 * args.cache_ratio if args.cache_ratio is not None else None,
-                                    use_ptb_window=True,
-                                    ptb_is_recent=False,
-                                    use_pooling=True)
+                                    use_ptb_window=args.use_ptb_window,
+                                    use_pooling=args.use_pooling,
+                                    decode_evict=args.prefill_evict_only,
+                                    ptb_is_recent=False)
     print("Model, tokenizer, cache algorithm loaded")
     print("Cache: ", past_key_values)
     model.eval()
