@@ -196,7 +196,7 @@ if __name__ == "__main__":
     model_name = args.model
     
     model, tokenizer = load_model_and_tokenizer(
-        model2path[model_name], args.precision, args.hf_cache_dir)
+        model2path[model_name], args.precision, args.hf_cache_dir, flash_attn=args.flash_attn)
     
     if not args.flash_attn:
         enable_optimal_brain_kv(model, model_name="llama" if "llama" in model_name.lower() else "qwen2")

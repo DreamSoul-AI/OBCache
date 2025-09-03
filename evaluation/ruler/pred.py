@@ -20,7 +20,7 @@ def process(
     prompt,
     past_key_values,
     tokens_to_generate: int = 128,
-    stop: list[str] = [""],
+    stop: str = None,
 ):  
     model_inputs = tokenizer([prompt], return_tensors="pt")
     generated_ids = model.generate(
@@ -82,7 +82,8 @@ def main():
     args.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     seed_everything(42)
 
-    model, tokenizer = load_model_and_tokenizer(args.model_name_or_path, args.precision, args.hf_cache_dir)
+    model, tokenizer = load_model_and_tokenizer(args.model_name_or_path, args.precision, args.hf_cache_dir,
+                                               flash_attn=args.flash_attn)
     
     if not args.flash_attn:
         enable_optimal_brain_kv(model, model_name="llama" if "llama" in args.model_name_or_path.lower() else "qwen2")
@@ -110,7 +111,12 @@ def main():
     assert args.data_path.endswith('.jsonl'), "The input file should be a jsonl file."
     benchmark_name = args.data_path.split("/")[-2]
     assert benchmark_name in ['niah_single_1', 'niah_single_2', 'niah_single_3']
-    save_folder = os.path.join(args.save_dir, f"{args.cache_type}_cr{args.cache_ratio}")
+    s_name = f"{args.cache_type}-cr{args.cache_ratio}"
+    s_name += "-wo_ptb_window" if not args.use_ptb_window else ""
+    s_name += "-maxpool" if args.use_pooling else ""
+    s_name += "-prefill_evict_only" if args.prefill_evict_only else ""
+
+    save_folder = os.path.join(args.save_dir, s_name)
     os.makedirs(save_folder, exist_ok=True)
 
     with open(args.data_path, 'r') as f:
@@ -127,6 +133,7 @@ def main():
                     prompt,
                     past_key_values=past_key_values,
                     tokens_to_generate=64,
+                    stop = ['[INST]', '[/INST]'] if "llama-2" in args.model_name_or_path.lower() else None,
                 )
                 pred = post_process(pred, args.model_name_or_path)
                 if past_key_values is not None:
