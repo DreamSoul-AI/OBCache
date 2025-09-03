@@ -31,6 +31,7 @@ def load_kv_cache(
     recent_ratio: float = None,
     special_ratio: float = None,
     use_ptb_window: bool = True, # when False, perturbation window is the entire history
+    ptb_is_recent: bool = True,
     decode_evict: bool = True,
 ):
     if method == 'sink':
@@ -50,27 +51,33 @@ def load_kv_cache(
         if method == 'h2o':
             score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=False, p=1, use_act=False,
                                         ptb_window=num_recent_tokens if use_ptb_window else None,
-                                        ptb_window_ratio=recent_ratio if use_ptb_window else None)
+                                        ptb_window_ratio=recent_ratio if use_ptb_window else None,
+                                        ptb_is_recent=ptb_is_recent)
         elif method == 'obc_value_p1':
             score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=False, p=1, use_act=True,
                                         ptb_window=num_recent_tokens if use_ptb_window else None,
-                                        ptb_window_ratio=recent_ratio if use_ptb_window else None)
+                                        ptb_window_ratio=recent_ratio if use_ptb_window else None,
+                                        ptb_is_recent=ptb_is_recent)
         elif method == 'obc_value_p2':
             score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=False, p=2, use_act=True,
                                         ptb_window=num_recent_tokens if use_ptb_window else None,
-                                        ptb_window_ratio=recent_ratio if use_ptb_window else None)
+                                        ptb_window_ratio=recent_ratio if use_ptb_window else None,
+                                        ptb_is_recent=ptb_is_recent)
         elif method == 'obc_key_p2':
             score_tracker = OBCScoreTracker(model, use_v_score=False, use_k_score=True, p=2, use_act=True,
                                         ptb_window=num_recent_tokens if use_ptb_window else None,
-                                        ptb_window_ratio=recent_ratio if use_ptb_window else None)
+                                        ptb_window_ratio=recent_ratio if use_ptb_window else None,
+                                        ptb_is_recent=ptb_is_recent)
         elif method == 'obc_value_key_p2':
             score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=True, p=2, use_act=True,
                                         ptb_window=num_recent_tokens if use_ptb_window else None,
-                                        ptb_window_ratio=recent_ratio if use_ptb_window else None)
+                                        ptb_window_ratio=recent_ratio if use_ptb_window else None,
+                                        ptb_is_recent=ptb_is_recent)
         elif method == 'obc_value_key_p2_wo_cross':
             score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=True, p=2, use_act=True, use_cross=False,
                                         ptb_window=num_recent_tokens if use_ptb_window else None,
-                                        ptb_window_ratio=recent_ratio if use_ptb_window else None)
+                                        ptb_window_ratio=recent_ratio if use_ptb_window else None,
+                                        ptb_is_recent=ptb_is_recent)
         
         past_key_values = OBCache(score_tracker=score_tracker,
                                   num_recent_tokens=num_recent_tokens,

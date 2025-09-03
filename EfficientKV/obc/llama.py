@@ -256,12 +256,10 @@ def llama_attention_forward(
 
         if not isinstance(past_key_value, DynamicCache):
             past_key_value.score_tracker.update(
-                 A  = None, #attn_weights.detach(),
+                 A  = attn_weights.detach(),
                  V  = past_key_value.value_cache[self.layer_idx].detach(),
-                 qK = None, #qK,
+                 qK = qK,
                  O  = O, 
-                 Q  = query_states.detach(),
-                 K  = key_states.detach(),
                  layer_idx = self.layer_idx,                
             )
             kv_len = key_states.size(-2)

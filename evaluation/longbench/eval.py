@@ -107,6 +107,9 @@ if __name__ == '__main__':
         out_path = os.path.join(args.save_dir, "pred_e", args.model, "result.json")
     else:
         out_path = os.path.join(args.save_dir, "pred", args.model, "result.json")
-        
+    
+    # sort scores by keys
+    scores = dict(sorted(scores.items()))
+    print("Saving results to:", out_path)
     with open(out_path, "w") as f:
         json.dump(scores, f, ensure_ascii=False, indent=4)

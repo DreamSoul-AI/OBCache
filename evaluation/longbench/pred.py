@@ -48,7 +48,9 @@ def parse_args(args=None):
     parser.add_argument("--task", type=str, help="task name", required=True)
 
     parser.add_argument("--cache_type", type=str, required=True)
-    parser.add_argument("--cache_ratio", type=float, default=0.8, help="cache ratio")
+    parser.add_argument("--num_recent", type=int, default=32)
+    parser.add_argument("--num_special", type=int, default=4064)
+    parser.add_argument("--cache_ratio", type=float, default=None, help="cache ratio")
 
     parser.add_argument("--num_samples", type=int, default=None, help="number of samples to predict, default is None (predict all samples)")
     parser.add_argument("--save_dir", type=str, default="pred", help="directory to save predictions")
@@ -200,8 +202,10 @@ if __name__ == "__main__":
     
     enable_optimal_brain_kv(model, model_name="llama" if "llama" in model_name.lower() else "qwen2")
     past_key_values = load_kv_cache(model, args.cache_type, 
-                                    recent_ratio=0.05 * args.cache_ratio,
-                                    special_ratio=0.95 * args.cache_ratio,
+                                    num_recent_tokens=args.num_recent,
+                                    num_special_tokens=args.num_special,
+                                    recent_ratio=0.05 * args.cache_ratio if args.cache_ratio is not None else None,
+                                    special_ratio=0.95 * args.cache_ratio if args.cache_ratio is not None else None,
                                     use_ptb_window=True)
     print("Model, tokenizer, cache algorithm loaded")
     print("Cache: ", past_key_values)
@@ -244,7 +248,10 @@ if __name__ == "__main__":
                 os.makedirs(f"{output_dir}/{model_name}")
             out_path = f"{output_dir}/{model_name}/{dataset}.jsonl"
             if args.cache_type != "full":
-                out_path = f"{output_dir}/{model_name}/{dataset}-{args.cache_type}-cr{args.cache_ratio}.jsonl"
+                if args.cache_ratio is not None:
+                    out_path = f"{output_dir}/{model_name}/{dataset}-{args.cache_type}-cr{args.cache_ratio}.jsonl"
+                else:
+                    out_path = f"{output_dir}/{model_name}/{dataset}-{args.cache_type}-{args.num_special}+{args.num_recent}.jsonl"
             else:
                 out_path = f"{output_dir}/{model_name}/{dataset}-full.jsonl"
         else:
@@ -255,7 +262,10 @@ if __name__ == "__main__":
             if not os.path.exists(f"{output_dir}/{model_name}"):
                 os.makedirs(f"{output_dir}/{model_name}")
             if args.cache_type != "full":
-                out_path = f"{output_dir}/{model_name}/{dataset}-{args.cache_type}-cr{args.cache_ratio}.jsonl"
+                if args.cache_ratio is not None:
+                    out_path = f"{output_dir}/{model_name}/{dataset}-{args.cache_type}-cr{args.cache_ratio}.jsonl"
+                else:
+                    out_path = f"{output_dir}/{model_name}/{dataset}-{args.cache_type}-{args.num_special}+{args.num_recent}.jsonl"
             else:
                 out_path = f"{output_dir}/{model_name}/{dataset}-full.jsonl"
 
