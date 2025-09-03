@@ -206,7 +206,9 @@ if __name__ == "__main__":
                                     num_special_tokens=args.num_special,
                                     recent_ratio=0.05 * args.cache_ratio if args.cache_ratio is not None else None,
                                     special_ratio=0.95 * args.cache_ratio if args.cache_ratio is not None else None,
-                                    use_ptb_window=True)
+                                    use_ptb_window=True,
+                                    ptb_is_recent=False,
+                                    use_pooling=True)
     print("Model, tokenizer, cache algorithm loaded")
     print("Cache: ", past_key_values)
     model.eval()

@@ -14,7 +14,8 @@ class OBCScoreTracker:
                  use_cross=True,
                  ptb_window=None, # minimize output perturbation starting from `-ptb_window : ...` tokens
                  ptb_window_ratio=None, # ratio version of ptb_window
-                 ptb_is_recent=False # minimize output perturbation on the most recent ptb_window tokens (need store full attn matrix)
+                 ptb_is_recent=False, # minimize output perturbation on the most recent ptb_window tokens (need store full attn matrix)
+                 use_pooling=False,
                  ):
 
         self.use_v_score = use_v_score
@@ -22,6 +23,7 @@ class OBCScoreTracker:
         self.p = p
         self.use_act = use_act
         self.use_cross = use_cross
+        self.use_pooling = use_pooling
         self.ptb_is_recent = ptb_is_recent
 
         if ptb_window is not None:
@@ -261,6 +263,8 @@ class OBCScoreTracker:
         # select heavy tokens to keep
         recent_cutoff = seq_len - num_recent_tokens + num_coming
         score_to_select = score[..., :recent_cutoff]
+        if self.use_pooling:
+            score_to_select = torch.nn.functional.max_pool1d(score_to_select, kernel_size=5, padding=2, stride=1)
         _, keep_topk_idx = torch.topk(score_to_select, num_heavy_tokens, dim=-1)
         keep_topk_idx = keep_topk_idx.sort().values        # [bsz, num_heads, num_heavy_tokens]
 
