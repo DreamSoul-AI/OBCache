@@ -4,8 +4,8 @@ ROOT_DIR=../exp_niah
 # MODEL_PATH=../../../../../Models/Qwen2-0.5B-Instruct
 # MODEL_NAME=Meta-Llama-3-8B-Instruct
 # MODEL_PATH=meta-llama/Meta-Llama-3-8B-Instruct
-MODEL_NAME=Llama-2-7B-32K-Instruct
-MODEL_PATH=togethercomputer/Llama-2-7B-32K-Instruct
+# MODEL_NAME=Llama-2-7B-32K-Instruct
+# MODEL_PATH=togethercomputer/Llama-2-7B-32K-Instruct
 MODEL_NAME=Llama-2-7b-chat-hf
 MODEL_PATH=meta-llama/Llama-2-7b-chat-hf
 CACHE_DIR=../../../llm_ckpts
@@ -19,7 +19,7 @@ PRED_DIR="$RESULTS_DIR/pred"
 
 NUM_SAMPLES=100
 
-CRS=(0.6)
+CRS=(0.2)
 METHODS=(h2o obc_value_p2 obc_key_p2 obc_value_key_p2)
 
 python data/prepare.py \
@@ -51,7 +51,11 @@ for cr in ${CRS[@]}; do
             --hf_cache_dir $CACHE_DIR \
             --precision fp16 \
             --cache_type $method \
-            --cache_ratio $cr
+            --cache_ratio $cr \
+            --use_pooling \
+            --use_ptb_window \
+            --prefill_evict_only \
+            --flash_attn 
     done
 done 
 

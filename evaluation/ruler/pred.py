@@ -10,8 +10,7 @@ from transformers import AutoTokenizer, AutoModelForCausalLM
 
 sys.path.append("../../EfficientKV")
 from utils_lm.cache_utils import *
-from obc.utils import enable_optimal_brain_kv
-from position_shift.utils import enable_optimal_brain_kv_w_position_shift
+from obc.utils import enable_optimal_brain_kv, enable_optimal_brain_kv_flashattn2
 from utils import load_model_and_tokenizer, load_kv_cache, seed_everything
 
 
@@ -38,12 +37,27 @@ def process(
     return response
 
 def make_prompt(model_name, prompt):
-    if "llama" in model_name.lower():
-        # prompt = f"[INST]\n{prompt}\n[/INST]"
-        prompt = f"<s>[INST] <<SYS>>\nYou are a helpful assistant.\n<</SYS>>\n\n{prompt} [/INST]"
-    # elif "qwen" in model_name.lower():
-    #     prompt = f"""<s>[INST] {prompt} [/INST]"""
+    if "llama-2" in model_name.lower():
+        prompt = f"[INST]\n{prompt}\n[/INST]"
     return prompt
+
+def post_process(response, model_name):
+    if "llama-3" in model_name.lower():
+        response = (
+            response.split(".assistant")[0]
+            .split("\n\nQuestion")[0]
+            .split("</s>")[0]
+            .strip()
+        )
+    elif "Llama-2-7B-32K-Instruct" in model_name:
+        response = (
+            response.split("(Document")[0]
+            .split("\n\nQuestion")[0]
+            .split("\n\nAnswer")[0]
+            .split("(Passage")[0]
+            .strip()
+        )
+    return response
 
 def main():
     import argparse
@@ -52,8 +66,14 @@ def main():
     parser.add_argument("--hf_cache_dir", type=str, default=None, help="Path to the Hugging Face cache directory.")
     parser.add_argument("--precision", type=str, default='fp16', choices=['fp16', 'bf16', 'fp32'], help="Model precision.")
 
-    parser.add_argument("--cache_type", type=str, required=True, help="Cache method to use.")
-    parser.add_argument("--cache_ratio", type=float, default=0.8, help="Cache ratio.")
+    parser.add_argument("--cache_type", type=str, required=True)
+    parser.add_argument("--num_recent", type=int, default=32)
+    parser.add_argument("--num_special", type=int, default=992)
+    parser.add_argument("--cache_ratio", type=float, default=None, help="cache ratio")
+    parser.add_argument("--use_ptb_window", action="store_true")
+    parser.add_argument("--use_pooling", action="store_true")
+    parser.add_argument("--prefill_evict_only", action="store_true", help="only evict prefill cache, not during decoding")
+    parser.add_argument("--flash_attn", action="store_true", help="use flash attention for prefilling")
 
     parser.add_argument("--data_path", required=True, help='path to jsonl data file')
     parser.add_argument("--save_dir", required=True, help='path to save the prediction jsonl files')
@@ -63,12 +83,24 @@ def main():
     seed_everything(42)
 
     model, tokenizer = load_model_and_tokenizer(args.model_name_or_path, args.precision, args.hf_cache_dir)
-    enable_optimal_brain_kv(model, model_name="llama" if "llama" in args.model_name_or_path.lower() else "qwen2")
+    
+    if not args.flash_attn:
+        enable_optimal_brain_kv(model, model_name="llama" if "llama" in args.model_name_or_path.lower() else "qwen2")
+    else:
+        enable_optimal_brain_kv_flashattn2(model, model_name="llama" if "llama" in args.model_name_or_path.lower() else "qwen2")
+        print("Enabled flash-attn2 for prefilling")
 
+    recent_ratio = 0.05 * args.cache_ratio if args.cache_ratio is not None else None
+    special_ratio = 0.95 * args.cache_ratio if args.cache_ratio is not None else None
     past_key_values = load_kv_cache(model, args.cache_type, 
-                                    recent_ratio=0.05 * args.cache_ratio,
-                                    special_ratio=0.95 * args.cache_ratio,
-                                    use_ptb_window=True)
+                                    num_recent_tokens=args.num_recent,
+                                    num_special_tokens=args.num_special,
+                                    recent_ratio=recent_ratio,
+                                    special_ratio=special_ratio,
+                                    use_ptb_window=args.use_ptb_window,
+                                    use_pooling=args.use_pooling,
+                                    decode_evict=args.prefill_evict_only,
+                                    ptb_is_recent=False)
     print("Model, tokenizer, cache algorithm loaded")
     print("Cache: ", past_key_values)
     model.eval()
@@ -94,9 +126,9 @@ def main():
                     tokenizer,
                     prompt,
                     past_key_values=past_key_values,
-                    tokens_to_generate=128,
-                    stop=["[/INST]"],
+                    tokens_to_generate=64,
                 )
+                pred = post_process(pred, args.model_name_or_path)
                 if past_key_values is not None:
                     past_key_values.reset()
 
