@@ -31,8 +31,10 @@ class SinkCache(Cache):
 
         if recent_ratio is not None:
             self.recent_ratio = recent_ratio
+            self.num_recent_tokens = None
         if sink_ratio is not None:
             self.sink_ratio = sink_ratio
+            self.num_sink_tokens = None
 
         self._seen_tokens = 0  # Used in `generate` to keep tally of how many tokens the cache has seen
 
@@ -140,14 +142,19 @@ class OBCache(Cache):
         self.num_recent_tokens = num_recent_tokens
         self.num_heavy_tokens = num_heavy_tokens
 
-        if recent_ratio is not None :
+        if recent_ratio is not None:
             self.recent_ratio = recent_ratio
+            self.num_recent_tokens = None
         if heavy_ratio is not None:
             self.heavy_ratio = heavy_ratio
+            self.num_heavy_tokens = None
+        if hasattr(score_tracker, "ptb_window_ratio"):
+            score_tracker.ptb_window = None
     
         self._seen_tokens = 0  # Used in `generate` to keep tally of how many tokens the cache has seen
         self.score_tracker = score_tracker
         self.decode_evict = decode_evict  # whether to evict during decoding (for comparison with prefill-eviction only methods)
+        self.method = "default"
 
     def get_seq_length(self, layer_idx: Optional[int] = 0) -> int:
         """Returns the sequence length of the cached states. A layer index can be optionally passed."""
@@ -209,8 +216,8 @@ class OBCache(Cache):
             layer_idx
         ).to(k.device)
 
-        self.key_cache[layer_idx] = take_gather(k, keep_topk_idx, recent_cutoff)
-        self.value_cache[layer_idx] = take_gather(v, keep_topk_idx, recent_cutoff)
+        self.key_cache[layer_idx] = take_gather(k, keep_topk_idx, recent_cutoff, gather_dim=-2)
+        self.value_cache[layer_idx] = take_gather(v, keep_topk_idx, recent_cutoff, gather_dim=-2)
 
     def reset(self):
         self.key_cache.clear()
@@ -220,12 +227,13 @@ class OBCache(Cache):
         self.score_tracker.reset()
     
     def __repr__(self):
-        return f"OBCache: num_recent_tokens={self.num_recent_tokens}, num_heavy_tokens={self.num_heavy_tokens}, " \
-               f"recent_ratio={getattr(self, 'recent_ratio', None)}, heavy_ratio={getattr(self, 'heavy_ratio', None)}, " \
-               f"use_v_score={self.score_tracker.use_v_score}, use_k_score={self.score_tracker.use_k_score}, " \
-               f"p={self.score_tracker.p}, use_act={self.score_tracker.use_act}, use_cross={self.score_tracker.use_cross}, " \
-               f"ptb_window={getattr(self.score_tracker, 'ptb_window', None)}, ptb_window_ratio={getattr(self.score_tracker, 'ptb_window_ratio', None)}, " \
-               f"ptb_is_recent={self.score_tracker.ptb_is_recent}"
+        return f"--- OBCache Config {self.method}---: \nnum_recent_tokens={self.num_recent_tokens}, num_heavy_tokens={self.num_heavy_tokens}, " \
+               f"\nrecent_ratio={getattr(self, 'recent_ratio', None)}, heavy_ratio={getattr(self, 'heavy_ratio', None)}, " \
+               f"\nuse_v_score={self.score_tracker.use_v_score}, use_k_score={self.score_tracker.use_k_score}, use_cross={self.score_tracker.use_cross}, " \
+               f"\np={self.score_tracker.p}, use_act={self.score_tracker.use_act}" \
+               f"\nptb_window={getattr(self.score_tracker, 'ptb_window', None)}, ptb_window_ratio={getattr(self.score_tracker, 'ptb_window_ratio', None)}, ptb_is_recent={self.score_tracker.ptb_is_recent}, " \
+               f"\npool_fn={self.score_tracker.pool_fn}, decode_evict={self.decode_evict}" \
+               f"\n----------------"
 
 
 # class CaMCache(Cache):

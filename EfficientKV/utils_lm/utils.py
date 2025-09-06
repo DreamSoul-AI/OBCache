@@ -3,19 +3,22 @@ import math
 
 from typing import List, Tuple
 
+pool_fns = {
+    'maxpool': torch.nn.functional.max_pool1d,
+    'avgpool': torch.nn.functional.avg_pool1d,
+}
 
 class OBCScoreTracker:
     def __init__(self,  
-                 model,
                  use_v_score=True,
                  use_k_score=True,
+                 use_cross=True,
                  p=2, 
                  use_act=True,
-                 use_cross=True,
-                 ptb_window=None, # minimize output perturbation starting from `-ptb_window : ...` tokens
+                 ptb_window=None,       # minimize output perturbation starting from `-ptb_window : ...` tokens
                  ptb_window_ratio=None, # ratio version of ptb_window
-                 ptb_is_recent=False, # minimize output perturbation on the most recent ptb_window tokens (need store full attn matrix)
-                 use_pooling=False,
+                 ptb_is_recent=False,   # minimize output perturbation on the most recent ptb_window tokens (need store full attn matrix)
+                 pool_fn=None,          # use pooling to smooth the scores
                  ):
 
         self.use_v_score = use_v_score
@@ -23,7 +26,7 @@ class OBCScoreTracker:
         self.p = p
         self.use_act = use_act
         self.use_cross = use_cross
-        self.use_pooling = use_pooling
+        self.pool_fn = pool_fn
         self.ptb_is_recent = ptb_is_recent
 
         if ptb_window is not None:
@@ -38,6 +41,7 @@ class OBCScoreTracker:
 
         if self.use_k_score:
             self.all_k_scores: List[torch.Tensor] = []        # [(bsz, num_heads, kv_len), ...] or [(bsz, num_heads, q_len, kv_len), ...] when ptb_is_recent=True
+
 
     @torch.no_grad()
     def retrieve_score(self, layer_idx):
@@ -54,8 +58,9 @@ class OBCScoreTracker:
             if k_score.dim() == 4: # sum over q_len
                 k_score = k_score.sum(dim=-2)
             score = k_score if score is None else (score + k_score)
-
+        
         return score # [bsz, num_heads, kv_len]
+
 
     @torch.no_grad()
     def update(self, A, V, qK, O, Q=None, K=None, layer_idx=0):
@@ -67,7 +72,7 @@ class OBCScoreTracker:
             O (tensor): pre-o-proj attn_output of shape [bsz, num_heads, q_len, head_dim]
             layer_idx (int): index of the layer to update
         """
-        if A is None and qK is None: # prefill w/ flashattn: manually compute attn_weights (adapted from SnapKV)
+        if A is None and qK is None: # only when prefill w/ flashattn: manually compute attn_weights (adapted from SnapKV)
             if hasattr(self, 'ptb_window'):
                 Q = Q[..., -self.ptb_window:, :]
                 if O is not None:
@@ -84,9 +89,9 @@ class OBCScoreTracker:
             A[:, :, -Q.size(-2):, -Q.size(-2):] += attention_mask
             A = torch.nn.functional.softmax(A, dim=-1, dtype=torch.float32).to(Q.dtype) # [bsz, num_heads, q_len (ptb_window), kv_len=q_len]
 
-            q_len = A.size(-1)
+            q_len = A.size(-1) # A shape: [bsz, num_heads, q_len (ptb_window), kv_len=q_len]
         
-        else:
+        else: # prefill w/ eager-attn or decoding
             _, _, q_len, kv_len = A.shape
             if q_len == kv_len and hasattr(self, 'ptb_window'): # prefill
                 A = A[..., -self.ptb_window:, :]
@@ -101,16 +106,17 @@ class OBCScoreTracker:
         if self.use_k_score:
             self.k_update(A, V, qK, O, q_len, layer_idx=layer_idx)
 
+
     @torch.no_grad()
     def v_update(self, A, V, q_len, layer_idx):
         """ Update attention scores and activation norms for isolated value pruning
         Args:
-            A (tensor): attn_weights of shape [bsz, num_attn_heads, q_len (ptb_window), kv_len+q_len]
-            V (tensor): value_states of shape [bsz, num_attn_heads, kv_len+q_len, head_dim]
+            A (tensor): attn_weights of shape [bsz, num_attn_heads, q_len (ptb_window), kv_len]
+            V (tensor): value_states of shape [bsz, num_attn_heads, kv_len, head_dim]
             layer_idx (int): index of the layer to update
         """
         if not self.ptb_is_recent:
-            A_normp = A.pow(self.p).sum(-2)                                        # sum over q_len [bsz, num_attn_heads, kv_len]
+            A_normp = A.pow(self.p).sum(-2)  # sum over q_len [bsz, num_attn_heads, kv_len]
         else:
             A_normp = A                                                          
 
@@ -118,10 +124,10 @@ class OBCScoreTracker:
             self.all_a_normp.append(A_normp)
         else:
             prev = self.all_a_normp[layer_idx]
-            if not self.ptb_is_recent: # accumulate:  [bsz, num_heads, kv_len] -> [bsz, num_heads, kv_len+q_len]
+            if not self.ptb_is_recent: # accumulate:  [bsz, num_heads, prev_kv_len] -> [bsz, num_heads, prev_kv_len+q_len]
                 A_normp[..., :-q_len] += prev
                 self.all_a_normp[layer_idx] = A_normp
-            else:                      # concatenate: [bsz, num_heads, kv_len, kv_len] -> [bsz, num_heads, kv_len+q_len, kv_len+q_len]
+            else:                      # concatenate: [bsz, num_heads, prev_kv_len, prev_kv_len] -> [bsz, num_heads, prev_kv_len+q_len, prev_kv_len+q_len]
                 prev = prev[..., -self.ptb_window+q_len:, :] # keep only recent ptw_window scores
                 prev_pad_col = torch.zeros(
                     prev.shape[:-1] + (q_len,), device=prev.device, dtype=prev.dtype
@@ -129,7 +135,6 @@ class OBCScoreTracker:
                 prev_extended = torch.cat([prev, prev_pad_col], dim=-1)
                 self.all_a_normp[layer_idx] = torch.cat([prev_extended, A_normp], dim=-2)
 
-        
         if self.use_act:
             if self.p == 1:
                 V_normp = V[..., -q_len:, :].abs().sum(dim=-1)              # [bsz, num_heads, q_len]
@@ -140,29 +145,33 @@ class OBCScoreTracker:
                 self.all_v_normp.append(V_normp)
             else:
                 V_normp = torch.cat([self.all_v_normp[layer_idx], V_normp], dim=2)
-                self.all_v_normp[layer_idx] = V_normp                       # [bsz, num_heads, kv_len] -> [bsz, num_heads, kv_len+q_len]
+                self.all_v_normp[layer_idx] = V_normp                       # [bsz, num_heads, prev_kv_len] -> [bsz, num_heads, prev_kv_len+q_len]
+
 
     @torch.no_grad()
     def k_update(self, A, V, qK, O, q_len, layer_idx):
-        """ Update attention scores and activation norms for isolated value pruning
+        """ Update key scores for isolated key pruning
         Args:
-            A (tensor): attn_weights of shape [bsz, num_attn_heads, q_len, kv_len+q_len]
-            V (tensor): value_states of shape [bsz, num_attn_heads, kv_len+q_len, head_dim]
-            qK (tensor): pre-softmax attn_weights of shape [bsz, num_attn_heads, q_len, kv_len+q_len]
+            A (tensor): attn_weights of shape [bsz, num_attn_heads, q_len, kv_len]
+            V (tensor): value_states of shape [bsz, num_attn_heads, kv_len, head_dim]
+            qK (tensor): pre-softmax attn_weights of shape [bsz, num_attn_heads, q_len, kv_len]
             O (tensor): pre-o-proj attn_output of shape [bsz, num_attn_heads, q_len, head_dim]
             layer_idx (int): index of the layer to update
         """
-        # az_vo: key isolated pruning score
-        az = A * qK                                             # [bsz, num_heads, q_len, kv_len]
+        # az_vo = (A * Z)^2  * |V_p - O_i|^2
+        azp = (A * qK).pow(self.p)                              # [bsz, num_heads, q_len, kv_len]
 
         # vop = |V_p - O_i|^2 (= ||V_p||^2 + ||O_i||^2 - 2 V_p^T O_i)
+        # dtype = O.dtype
+        # O = O.to(torch.float32)
+        # V = V.to(torch.float32)
         V_sq = (V * V).sum(dim=-1)                              # [bsz, num_heads, kv_len]
         O_sq = (O * O).sum(dim=-1)                              # [bsz, num_heads, q_len]
         dot  = torch.einsum('bhqd,bhpd->bhqp', O, V)            # [bsz, num_heads, q_len, kv_len]
-        vop = V_sq[:, :, None, :] + O_sq[:, :, :, None] - 2.0 * dot 
+        vop = V_sq[:, :, None, :] + O_sq[:, :, :, None] - 2.0 * dot # TODO: can improve numerical stability
+        # vop = vop.to(dtype)
 
-        # az_vo = (A * Z)^2  * |V_p - O_i|^2
-        az_vo = az * az * vop
+        az_vo = azp * vop
         if not self.ptb_is_recent:
             key_score = az_vo.sum(dim=-2)                       # sum over q_len [bsz, num_heads, kv_len]
         else:
@@ -174,7 +183,10 @@ class OBCScoreTracker:
 
             # vvo = V_p^T (V_p - O_i)                                
             vvo = V_sq[:, :, None, :] - dot                     # [bsz, num_heads, q_len, kv_len]          
-            a2z_vvo = 2.0 * a2z * vvo
+            # vvo = vvo.to(dtype)
+            
+            a2z_vvo = 2. * a2z * vvo
+            
             if not self.ptb_is_recent:
                 kv_cross = a2z_vvo.sum(dim=-2)                  # sum over q_len [bsz, num_heads, kv_len]
             else:
@@ -183,15 +195,16 @@ class OBCScoreTracker:
         else:
             kv_cross = 0
 
-        key_score = key_score + kv_cross                                             
+        key_score = key_score + kv_cross   
+
         if len(self.all_k_scores) <= layer_idx:
             self.all_k_scores.append(key_score)
         else:
             prev_key_score = self.all_k_scores[layer_idx]
-            if not self.ptb_is_recent: # accumulate:  [bsz, num_heads, kv_len] -> [bsz, num_heads, kv_len+q_len]
+            if not self.ptb_is_recent: # accumulate:  [bsz, num_heads, prev_kv_len] -> [bsz, num_heads, prev_kv_len+q_len]
                 key_score[..., :-q_len] += prev_key_score
                 self.all_k_scores[layer_idx] = key_score
-            else:                      # concatenate: [bsz, num_heads, kv_len, kv_len] -> [bsz, num_heads, kv_len+q_len, kv_len+q_len]
+            else:                      # concatenate: [bsz, num_heads, prev_kv_len, prev_kv_len] -> [bsz, num_heads, prev_kv_len+q_len, prev_kv_len+q_len]
                 prev_key_score = prev_key_score[..., -self.ptb_window+q_len:, :] # keep only recent ptw_window scores
                 prev_key_score_pad_col = torch.zeros(
                     prev_key_score.shape[:-1] + (q_len,), device=prev_key_score.device, dtype=prev_key_score.dtype
@@ -214,13 +227,13 @@ class OBCScoreTracker:
             layer_idx: index of the layer to update
         """
         score = self.retrieve_score(layer_idx)  # [bsz, num_heads, kv_len]
-        bsz, num_heads, seq_len = score.shape
+        _, _, seq_len = score.shape
 
         # select heavy tokens to keep
         recent_cutoff = seq_len - num_recent_tokens + num_coming
         score_to_select = score[..., :recent_cutoff]
-        if self.use_pooling:
-            score_to_select = torch.nn.functional.max_pool1d(score_to_select, kernel_size=5, padding=2, stride=1)
+        if self.pool_fn in pool_fns.keys():
+            score_to_select = pool_fns[self.pool_fn](score_to_select, kernel_size=7, padding=3, stride=1)
         _, keep_topk_idx = torch.topk(score_to_select, num_heavy_tokens, dim=-1)
         keep_topk_idx = keep_topk_idx.sort().values        # [bsz, num_heads, num_heavy_tokens]
 
@@ -236,6 +249,7 @@ class OBCScoreTracker:
 
         return keep_topk_idx
     
+
     def reset(self):
         if self.use_v_score:
             self.all_a_normp.clear()

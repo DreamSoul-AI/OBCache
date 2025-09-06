@@ -2,13 +2,6 @@ import os
 from datasets import load_dataset
 import torch
 import json
-from transformers import (
-    AutoTokenizer,
-    AutoConfig,
-    LlamaTokenizer,
-    LlamaForCausalLM,
-    AutoModelForCausalLM,
-)
 from tqdm import tqdm
 import numpy as np
 import random
@@ -51,12 +44,9 @@ def parse_args(args=None):
     parser.add_argument("--num_recent", type=int, default=32)
     parser.add_argument("--num_special", type=int, default=992)
     parser.add_argument("--cache_ratio", type=float, default=None, help="cache ratio")
-    parser.add_argument("--use_ptb_window", action="store_true")
-    parser.add_argument("--use_pooling", action="store_true")
     parser.add_argument("--prefill_evict_only", action="store_true", help="only evict prefill cache, not during decoding")
     parser.add_argument("--flash_attn", action="store_true", help="use flash attention for prefilling")
 
-    parser.add_argument("--num_samples", type=int, default=None, help="number of samples to predict, default is None (predict all samples)")
     parser.add_argument("--save_dir", type=str, default="pred", help="directory to save predictions")
     return parser.parse_args(args)
 
@@ -117,7 +107,6 @@ def get_pred(
     max_gen,
     prompt_format,
     dataset,
-    device,
     model_name,
     past_key_values=None,
     out_path=None,
@@ -154,6 +143,7 @@ def get_pred(
             else:
                 with torch.no_grad():
                     model_inputs = tokenizer([prompt], return_tensors="pt")
+                    context_len = model_inputs.input_ids.shape[1]
                     generated_ids = model.generate(
                                         model_inputs.input_ids.to(model.device), 
                                         past_key_values=past_key_values,
@@ -162,6 +152,7 @@ def get_pred(
                                         do_sample=False,
                                         temperature=1.0,
                                         num_beams=1,
+                                        pad_token_id=tokenizer.eos_token_id
                                         )
                     generated_ids = [
                     output_ids[len(input_ids):] for input_ids, output_ids in zip(model_inputs.input_ids, generated_ids)
@@ -172,12 +163,12 @@ def get_pred(
                         past_key_values.reset()
 
             pred = post_process(pred, model_name)
-            
             result = {
                     "pred": pred,
                     "answers": json_obj["answers"],
                     "all_classes": json_obj["all_classes"],
                     "length": json_obj["length"],
+                    "context_len": context_len,
                 }
 
             out_f.write(json.dumps(result, ensure_ascii=False)+"\n")
@@ -197,6 +188,13 @@ if __name__ == "__main__":
     
     model, tokenizer = load_model_and_tokenizer(
         model2path[model_name], args.precision, args.hf_cache_dir, flash_attn=args.flash_attn)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    
+    model.eval()
+    print("Model, tokenizer loaded.")
+    model = model.to(device)
+    print(f"Model moved to {device}")
     
     if not args.flash_attn:
         enable_optimal_brain_kv(model, model_name="llama" if "llama" in model_name.lower() else "qwen2")
@@ -204,22 +202,17 @@ if __name__ == "__main__":
         enable_optimal_brain_kv_flashattn2(model, model_name="llama" if "llama" in model_name.lower() else "qwen2")
         print("Enabled flash-attn2 for prefilling")
     
-    recent_ratio = 0.05 * args.cache_ratio if args.cache_ratio is not None else None
-    special_ratio = 0.95 * args.cache_ratio if args.cache_ratio is not None else None
-    past_key_values = load_kv_cache(model, args.cache_type, 
+    recent_ratio = round(0.05 * args.cache_ratio, 2) if args.cache_ratio is not None else None
+    special_ratio = round(0.95 * args.cache_ratio, 2) if args.cache_ratio is not None else None
+    past_key_values = load_kv_cache(args.cache_type, 
                                     num_recent_tokens=args.num_recent,
                                     num_special_tokens=args.num_special,
                                     recent_ratio=recent_ratio,
                                     special_ratio=special_ratio,
-                                    use_ptb_window=args.use_ptb_window,
-                                    use_pooling=args.use_pooling,
-                                    decode_evict=args.prefill_evict_only,
+                                    decode_evict=(not args.prefill_evict_only),
                                     ptb_is_recent=False)
-    print("Model, tokenizer, cache algorithm loaded")
-    print("Cache: ", past_key_values)
-    model.eval()
-    model = model.to(device)
-    print(f"Model moved to {device}")
+    print("Cache eviction algorithm loaded: \n", past_key_values)
+    
     
     max_length = model2maxlen[model_name]
     if args.e:
@@ -255,12 +248,10 @@ if __name__ == "__main__":
         data = load_dataset("THUDM/LongBench", f"{dataset}_e" if args.e else dataset, split="test")
 
         exp_name = model_name
-        exp_name += "-wo_ptb_window" if not args.use_ptb_window else ""
-        exp_name += "-maxpool" if args.use_pooling else ""
         exp_name += "-prefill_evict_only" if args.prefill_evict_only else ""
 
         if args.cache_ratio is not None:
-            exp_name += f"-{special_ratio}+{recent_ratio}"
+            exp_name += f"-{special_ratio:.2f}+{recent_ratio:.2f}"
         else:
             exp_name += f"-{args.num_special}+{args.num_recent}"
 
@@ -278,7 +269,6 @@ if __name__ == "__main__":
             max_gen,
             prompt_format,
             dataset,
-            device,
             model_name,
             past_key_values=past_key_values,
             out_path=out_path,

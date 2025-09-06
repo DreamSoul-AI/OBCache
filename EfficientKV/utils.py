@@ -25,16 +25,13 @@ def load_model_and_tokenizer(
 
 
 def load_kv_cache(
-    model,
     method,
     num_recent_tokens: int = 1024,
     num_special_tokens: int = 1024,
     recent_ratio: float = None,
     special_ratio: float = None,
-    use_ptb_window: bool = True, # when False, perturbation window is the entire history
-    ptb_is_recent: bool = False,
-    decode_evict: bool = True,
-    use_pooling: bool = False,
+    decode_evict: bool = True,   # whether to evict during decoding
+    ptb_is_recent: bool = False, # when True, the ptb_window is always the most recent tokens
 ):
     if method == 'sink':
         past_key_values = SinkCache(num_recent_tokens=num_recent_tokens,
@@ -42,60 +39,72 @@ def load_kv_cache(
                                    recent_ratio=recent_ratio,
                                    sink_ratio=special_ratio)
     elif method == 'cam':
-        score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=False, p=1, use_act=False)
+        score_tracker = OBCScoreTracker(use_v_score=True, use_k_score=False, p=1, use_act=False)
         past_key_values = CaMCache(score_tracker,
                                    m=32,
                                    evict_method='sink',
                                    num_recent_tokens=num_recent_tokens,
                                    num_sink_tokens=num_special_tokens,)
         
-    elif method in ['h2o', 'obc_value_p1', 'obc_value_p2', 'obc_key_p2', 'obc_value_key_p2', 'obc_value_key_p2_wo_cross']:
-        if method == 'h2o':
-            score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=False, p=1, use_act=False,
-                                        ptb_window=num_recent_tokens if use_ptb_window else None,
-                                        ptb_window_ratio=recent_ratio if use_ptb_window else None,
-                                        ptb_is_recent=ptb_is_recent,
-                                        use_pooling=use_pooling)
-        elif method == 'obc_value_p1':
-            score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=False, p=1, use_act=True,
-                                        ptb_window=num_recent_tokens if use_ptb_window else None,
-                                        ptb_window_ratio=recent_ratio if use_ptb_window else None,
-                                        ptb_is_recent=ptb_is_recent,
-                                        use_pooling=use_pooling)
-        elif method == 'obc_value_p2':
-            score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=False, p=2, use_act=True,
-                                        ptb_window=num_recent_tokens if use_ptb_window else None,
-                                        ptb_window_ratio=recent_ratio if use_ptb_window else None,
-                                        ptb_is_recent=ptb_is_recent,
-                                        use_pooling=use_pooling)
-        elif method == 'obc_key_p2':
-            score_tracker = OBCScoreTracker(model, use_v_score=False, use_k_score=True, p=2, use_act=True,
-                                        ptb_window=num_recent_tokens if use_ptb_window else None,
-                                        ptb_window_ratio=recent_ratio if use_ptb_window else None,
-                                        ptb_is_recent=ptb_is_recent,
-                                        use_pooling=use_pooling)
-        elif method == 'obc_value_key_p2':
-            score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=True, p=2, use_act=True,
-                                        ptb_window=num_recent_tokens if use_ptb_window else None,
-                                        ptb_window_ratio=recent_ratio if use_ptb_window else None,
-                                        ptb_is_recent=ptb_is_recent,
-                                        use_pooling=use_pooling)
-        elif method == 'obc_value_key_p2_wo_cross':
-            score_tracker = OBCScoreTracker(model, use_v_score=True, use_k_score=True, p=2, use_act=True, use_cross=False,
-                                        ptb_window=num_recent_tokens if use_ptb_window else None,
-                                        ptb_window_ratio=recent_ratio if use_ptb_window else None,
-                                        ptb_is_recent=ptb_is_recent,
-                                        use_pooling=use_pooling)
+    elif method in ['h2o', 'h2o+ptb_window', 'h2o+maxpool', 'h2o+avgpool', 'snapkv',
+                    'obc_value_p1', 'obc_value_p1+maxpool', 'obc_value_p1+avgpool',
+                    'obc_value_p2', 'obc_value_p2+maxpool', 'obc_value_p2+avgpool',
+                    'obc_key_p2', 'obc_key_p2+maxpool', 'obc_key_p2+avgpool',
+                    'obc_value_key_p2', 'obc_value_key_p2+maxpool', 'obc_value_key_p2+avgpool',
+                    'obc_value_key_p2_wo_cross']:
+        if method.startswith('h2o'):
+            use_v_score = True; use_k_score = False; use_cross = False 
+            p = 1; use_act = False
+            use_ptb_window = "ptb_window" in method
+            pool_fn = "maxpool" if "maxpool" in method else "avgpool" if "avgpool" in method else None
         
+        elif method.startswith('snapkv'):
+            use_v_score = True; use_k_score = False; use_cross = False 
+            p = 1; use_act = False
+            use_ptb_window = True
+            pool_fn = "maxpool"
+
+        elif method.startswith('obc_value'):
+            use_v_score = True; use_act = True; use_ptb_window = True
+            if "key" in method:
+                use_k_score = True
+                use_cross = True if "wo_cross" not in method else False
+            else:
+                use_k_score = False
+                use_cross = False
+            
+            p = 1 if 'p1' in method else 2
+            pool_fn = "maxpool" if "maxpool" in method else "avgpool" if "avgpool" in method else None
+        
+        elif method.startswith('obc_key'):
+            use_v_score = False; use_k_score = True; use_cross = False 
+            p = 2; use_act = True
+            use_ptb_window = True
+            pool_fn = "maxpool" if "maxpool" in method else "avgpool" if "avgpool" in method else None
+
+        
+        score_tracker = OBCScoreTracker(use_v_score=use_v_score,
+                                        use_k_score=use_k_score,
+                                        use_cross=use_cross,
+                                        p=p,
+                                        use_act=use_act,
+                                        ptb_window=num_recent_tokens if use_ptb_window else None,
+                                        ptb_window_ratio=recent_ratio if use_ptb_window else None,
+                                        ptb_is_recent=ptb_is_recent,
+                                        pool_fn=pool_fn)
         past_key_values = OBCache(score_tracker=score_tracker,
                                   num_recent_tokens=num_recent_tokens,
                                   num_heavy_tokens=num_special_tokens,
                                   recent_ratio=recent_ratio,
                                   heavy_ratio=special_ratio,
                                   decode_evict=decode_evict)
-    
+        past_key_values.method = method
+
     elif method == 'full':
         past_key_values = None
+
+    else:
+        raise ValueError(f"Unknown kv_cache method: {method}")
 
     return past_key_values
 

@@ -303,25 +303,23 @@ def llama_attention_forward_autodiff(
             cos, sin = position_embeddings
         query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
 
+        # move ahead to handle GQA models
+        key_states = repeat_kv(key_states, self.num_key_value_groups)
+        value_states = repeat_kv(value_states, self.num_key_value_groups)
+
         if past_key_value is not None:
             # sin and cos are specific to RoPE models; cache_position needed for the static cache
             cache_kwargs = {"sin": sin, "cos": cos, "cache_position": cache_position}
             key_states, value_states = past_key_value.update(key_states, value_states, self.layer_idx, cache_kwargs)
 
-        key_states = repeat_kv(key_states, self.num_key_value_groups)
-        value_states = repeat_kv(value_states, self.num_key_value_groups)
-
-        Q_for_ad = query_states.clone()    # no detach
-        K_for_ad = key_states.clone()      # no detach
-        V_for_ad = value_states.clone()    # no detach
-
         attn_weights = torch.matmul(query_states, key_states.transpose(2, 3)) / math.sqrt(self.head_dim)
         
         ## 1. additionally store pre-softmax attn_weights
-        if (past_key_value is not None) and (past_key_value.score_tracker.use_k_score):
-            qK = attn_weights.detach().clone() # [bsz, num_heads, q_len, kv_len]
-        else:
-            qK = None
+        if not isinstance(past_key_value, DynamicCache):
+            if past_key_value.score_tracker.use_k_score:
+                qK = attn_weights.detach()
+            else:
+                qK = None
         
         if attention_mask is not None:  # no matter the length, we just slice it
             causal_mask = attention_mask[:, :, :, : key_states.shape[-2]]
@@ -333,10 +331,11 @@ def llama_attention_forward_autodiff(
         attn_output = torch.matmul(attn_weights, value_states)
 
         ## 2. additionally store pre-o-proj attn_output
-        if (past_key_value is not None) and (past_key_value.score_tracker.use_k_score):
-            O = attn_output.detach().clone()  # [bsz, num_heads, q_len, head_dim]
-        else:
-            O = None
+        if not isinstance(past_key_value, DynamicCache):
+            if past_key_value.score_tracker.use_k_score:
+                O = attn_output.detach()   # [bsz, num_heads, q_len, head_dim]
+            else:
+                O = None
 
         if attn_output.size() != (bsz, self.num_heads, q_len, self.head_dim):
             raise ValueError(
@@ -350,34 +349,65 @@ def llama_attention_forward_autodiff(
 
         attn_output = self.o_proj(attn_output)
 
-        if past_key_value is not None:
+        if not isinstance(past_key_value, DynamicCache):
             past_key_value.score_tracker.update(
-                 A  = attn_weights.detach().clone(),
-                 V  = past_key_value.value_cache[self.layer_idx].detach().clone(),
+                 A  = attn_weights.detach(),
+                 V  = past_key_value.value_cache[self.layer_idx].detach(),
                  qK = qK,
                  O  = O, 
                  layer_idx = self.layer_idx,                
             )
-            past_key_value.evict(self.layer_idx)
 
-        self.verifier = AutoDiffScoreVerifier(scale_dk=True)
-        res = self.verifier.verify(
-            Q=Q_for_ad,
-            K=K_for_ad,
-            V=V_for_ad,
-            attn_mask=attention_mask
-        )
-        self.verifier.report(res)
-            
+            verifier = AutoDiffScoreVerifier()
+            S_value_ad, S_key_ad, S_cross_ad, S_value_form, S_key_form, S_cross_form = verifier.verify(
+                Q = query_states.detach().clone(),   
+                K = key_states.detach().clone(),     
+                V = value_states.detach().clone(),
+                attn_mask=attention_mask[:, :, :, : key_states.shape[-2]]
+            )
+
+            res1 = AutoDiffResults(
+                S_value_ad=S_value_ad,
+                S_key_ad=S_key_ad,
+                S_cross_ad=S_cross_ad,
+                S_value_formula=S_value_form,
+                S_key_formula=S_key_form,
+                S_cross_formula=S_cross_form
+            )
+            verifier.report(res1, name=f"Layer {self.layer_idx} AutoDiff vs Formula")
+
+            v_score = past_key_value.score_tracker.all_a_normp[self.layer_idx] * past_key_value.score_tracker.all_v_normp[self.layer_idx]
+            k_score = past_key_value.score_tracker.all_k_scores[self.layer_idx]
+            if past_key_value.score_tracker.use_k_score \
+                and past_key_value.score_tracker.use_v_score \
+                   and past_key_value.score_tracker.use_cross:
+                        S_key_ad = S_key_ad + S_cross_ad
+
+            res2 = AutoDiffResults(
+                S_value_ad=S_value_ad,
+                S_key_ad=S_key_ad,
+                S_cross_ad=None,
+                S_value_formula=v_score,
+                S_key_formula=k_score,
+                S_cross_formula=None
+            )
+            verifier.report(res2, name=f"Layer {self.layer_idx} AutoDiff vs Implementation")
+
+            kv_len = key_states.size(-2)
+            decode_evict = getattr(past_key_value, "decode_evict", True)
+            if (kv_len == q_len) or decode_evict:
+                past_key_value.evict(self.layer_idx)
+
+            if self.layer_idx == 3:
+                1/0
         if not output_attentions:
             attn_weights = None
-        1/0
+
         return attn_output, attn_weights, past_key_value
 
 
 
 
-import torch
 import math
 from dataclasses import dataclass
 
@@ -393,19 +423,16 @@ class AutoDiffResults:
 class AutoDiffScoreVerifier:
     """
     Verifies OBD scores via directional second derivatives using PyTorch autograd.
-    Shapes use your attention convention:
-      Q,K,V: [B, H, T, D] with D = d_k for Q/K and D = d_v for V (LLaMA uses same head_dim, ok)
-      A: [B, H, T_q, T_k]
-      O: [B, H, T_q, D]
-    We verify per (batch, head, key_index p). Vectorized over (B,H).
+      Q,K,V: [bsz, head, seq_len, head_dim]
+      A: [bsz, head, q_len, kv_len]
+      O: [bsz, head, q_len, head_dim]
+    verify per (bsz, head, pruning_idx p). Vectorized over (bsz, head).
     """
-
-    def __init__(self, scale_dk: bool = True):
-        self.scale_dk = scale_dk
+    def __init__(self):
+        pass
 
     @staticmethod
     def _softmax_logits(Q, K, dk, attn_mask=None):
-        # Q,K: [B,H,Tq,D], [B,H,Tk,D]
         logits = torch.matmul(Q, K.transpose(-2, -1))
         if dk:
             logits = logits / math.sqrt(dk)
@@ -430,23 +457,19 @@ class AutoDiffScoreVerifier:
         dtype  = E_bh.dtype
         d2_map = torch.empty(B, H, device=device, dtype=dtype)
 
-        # We'll loop over (b,h). This is fine for verification. (Vectorize with vmap if desired.)
         for b in range(B):
             for h in range(H):
                 go = torch.zeros_like(E_bh)
-                go[b, h] = 1.0  # select this (b,h) objective
+                go[b, h] = 1.0
 
-                # First directional derivative for this (b,h)
                 grad1 = torch.autograd.grad(
                     E_bh, vars_tuple, grad_outputs=go, create_graph=True, retain_graph=True
                 )
-                # Build phi_{b,h} = <grad1, dir> as a scalar for this (b,h)
                 phi_bh = 0.0
                 for g, d in zip(grad1, dirs_tuple):
                     if g is None: continue
                     phi_bh = phi_bh + (g * d).sum()
 
-                # Second derivative along the same direction
                 grad2 = torch.autograd.grad(phi_bh, vars_tuple, retain_graph=True)
                 d2_bh = 0.0
                 for g2, d in zip(grad2, dirs_tuple):
@@ -454,22 +477,22 @@ class AutoDiffScoreVerifier:
                     d2_bh = d2_bh + (g2 * d).sum()
 
                 d2_map[b, h] = d2_bh
+        
         return d2_map
 
     def verify(self, Q, K, V, attn_mask=None):
         B, H, Tq, Dk = Q.shape
-        Tk = K.size(-2); Dv = V.size(-1)
-        dk_scale = Dk if self.scale_dk else None
+        Tk = K.size(-2)
+        Dv = V.size(-1)
 
-        O_base, A_base = self._make_O(Q, K, V, dk_scale, attn_mask)
+        O_base, A_base = self._make_O(Q, K, V, Dk, attn_mask)
         O_target = O_base.detach()
 
         def E_bh_of(K_, V_):
-            O_star, _ = self._make_O(Q, K_, V_, dk_scale, attn_mask)   # [B,H,Tq,Dv]
-            # DO NOT sum over (B,H): keep per-(B,H) energy
-            return ((O_star - O_target) ** 2).sum(dim=(-2, -1))        # [B,H]
+            O_star, _ = self._make_O(Q, K_, V_, Dk, attn_mask)
+            # keep per-(B,H) ptb
+            return ((O_star - O_target) ** 2).sum(dim=(-2, -1))
 
-        # prepare tensors
         S_value_ad   = torch.zeros(B, H, Tk, device=K.device, dtype=K.dtype)
         S_key_ad     = torch.zeros_like(S_value_ad)
         S_cross_ad   = torch.zeros_like(S_value_ad)
@@ -480,7 +503,6 @@ class AutoDiffScoreVerifier:
         K = K.clone().requires_grad_(True)
         V = V.clone().requires_grad_(True)
 
-        # Baseline (used in closed forms)
         with torch.no_grad():
             A = A_base.detach()
             O = O_base.detach()
@@ -499,55 +521,53 @@ class AutoDiffScoreVerifier:
                 E_bh, (K, V), (torch.zeros_like(K), dV)
             )
             S_value_ad[..., p] = 0.5 * d2_val_map
-            print("autodiff [value]: ", S_value_ad[..., p])
 
             # Key curvature (per head): directions (dK, 0)
             d2_key_map = self._directional_second_derivative_per_head(
                 E_bh, (K, V), (dK, torch.zeros_like(V))
             )
             S_key_ad[..., p] = 0.5 * d2_key_map
-            print("autodiff [key]: ", S_key_ad[..., p])
 
             # Both curvature for cross
             d2_both_map = self._directional_second_derivative_per_head(
                 E_bh, (K, V), (dK, dV)
             )
             S_cross_ad[..., p] = 0.5 * (d2_both_map - d2_key_map - d2_val_map)
-            print("autodiff [cross]: ", S_cross_ad[..., p])
 
-            # ===== Closed-form checks (same as yours) =====
-            A_col_p = A[..., :, p]                      # [B,H,Tq]
-            V_row_p = V.detach()[..., p, :]             # [B,H,Dv]
-            Z_ip    = Z[..., :, p]                      # [B,H,Tq]
-            diff    = V_row_p.unsqueeze(-2) - O         # [B,H,Tq,Dv]
+            # ===== Closed-form checks =====
+            A_col_p = A[..., :, p]                      
+            V_row_p = V.detach()[..., p, :]             
+            Z_ip    = Z[..., :, p]                      
+            # diff    = V_row_p.unsqueeze(-2) - O 
+            diff2 = V_row_p.unsqueeze(-2)**2 + O**2 - 2.0 * V_row_p.unsqueeze(-2) * O
 
             S_value_form[..., p] = (A_col_p**2).sum(-1) * (V_row_p**2).sum(-1)
-            S_key_form[..., p]   = ((A_col_p**2) * (Z_ip**2) * (diff**2).sum(-1)).sum(-1)
+            S_key_form[..., p]   = ((A_col_p**2) * (Z_ip**2) * diff2.sum(-1)).sum(-1)
             V_norm2 = (V_row_p**2).sum(-1, keepdim=True)
             V_dot_O = (V_row_p.unsqueeze(-2) * O).sum(-1)
             S_cross_form[..., p] = 2.0 * ((A_col_p**2) * Z_ip * (V_norm2 - V_dot_O)).sum(-1)
-            print("formula [value]: ", S_value_form[..., p])
-            print("formula [key]: ", S_key_form[..., p])
-            print("formula [cross]: ", S_cross_form[..., p])
 
-            # 1/0
-        return AutoDiffResults(
-            S_value_ad=S_value_ad, S_key_ad=S_key_ad, S_cross_ad=S_cross_ad,
-            S_value_formula=S_value_form, S_key_formula=S_key_form, S_cross_formula=S_cross_form
-        )
-
+        return S_value_ad, S_key_ad, S_cross_ad, S_value_form, S_key_form, S_cross_form
+    
     @staticmethod
-    def report(res: AutoDiffResults, eps: float = 1e-6, name: str = "Scores"):
+    def report(res: AutoDiffResults, eps: float = 1e-6, name: str = "Scores", verbose: bool = True):
         def rel_err(a, b):
             denom = b.abs().clamp_min(eps)
             return ( (a - b).abs() / denom ).nan_to_num()
-        print(res.S_value_ad[0, 0], res.S_value_formula[0, 0])
-        print(res.S_key_ad[0, 0], res.S_key_formula[0, 0])
-        print(res.S_cross_ad[0, 0], res.S_cross_formula[0, 0])
+        
+        if verbose:
+            print("S_value_autodiff: ", res.S_value_ad[0, 0], "\nS_value_formula: ", res.S_value_formula[0, 0])
+            print("S_key_autodiff: ", res.S_key_ad[0, 0], "\nS_key_formula: ", res.S_key_formula[0, 0])
+            if res.S_cross_formula is not None:
+                print("S_cross_autodiff: ", res.S_cross_ad[0, 0], "\nS_cross_formula: ", res.S_cross_formula[0, 0])
 
         rv = rel_err(res.S_value_ad, res.S_value_formula)
         rk = rel_err(res.S_key_ad,   res.S_key_formula)
-        rc = rel_err(res.S_cross_ad, res.S_cross_formula)
+        
         print(f"[{name}] relerr value: mean={rv.mean().item():.3e}, max={rv.max().item():.3e}")
         print(f"[{name}] relerr key  : mean={rk.mean().item():.3e}, max={rk.max().item():.3e}")
-        print(f"[{name}] relerr cross: mean={rc.mean().item():.3e}, max={rc.max().item():.3e}")
+
+
+        if res.S_cross_formula is not None:
+            rc = rel_err(res.S_cross_ad, res.S_cross_formula)
+            print(f"[{name}] relerr cross: mean={rc.mean().item():.3e}, max={rc.max().item():.3e}")

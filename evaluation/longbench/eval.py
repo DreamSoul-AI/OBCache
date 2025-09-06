@@ -88,6 +88,7 @@ if __name__ == '__main__':
     for filename in all_files:
         if not filename.endswith("jsonl"):
             continue
+        print("Processing:", filename)
         predictions, answers, lengths = [], [], []
         dataset = filename.split('-')[0]
         if dataset == 'repobench':
@@ -100,6 +101,11 @@ if __name__ == '__main__':
                 all_classes = data["all_classes"]
                 if "length" in data:
                     lengths.append(data["length"])
+        if len(predictions) == 0:
+            print(f"Warning: No predictions found in {filename}. Skipping.")
+            continue
+        if len(predictions) < 50:
+            print(f"Warning: Only {len(predictions)} predictions found in {filename}. Results may not be reliable.")
         if args.e:
             score = scorer_e(dataset, predictions, answers, lengths, all_classes)
         else:

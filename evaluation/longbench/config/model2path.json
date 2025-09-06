@@ -1,8 +1,8 @@
 {
     "Llama-2-7b-chat-4k": "meta-llama/Llama-2-7b-chat-hf",
     "Llama-2-7B-32K-Instruct": "togethercomputer/Llama-2-7B-32K-Instruct",
-    "Llama-3-8B-Instruct-8k": "meta-llama/Llama-3-8B-Instruct",
-    "Llama-3.1-8B-Instruct-128k": "meta-llama/Llama-3.1-8B-Instruct",
+    "Llama-3-8B-Instruct-8k": "meta-llama/Meta-Llama-3-8B-Instruct",
+    "Llama-3.1-8B-Instruct-128k": "meta-llama/Meta-Llama-3.1-8B-Instruct",
     "qwen2-0.5b-instruct": "Qwen2/Qwen2-0.5B-Instruct",
     "longchat-v1.5-7b-32k": "lmsys/longchat-7b-v1.5-32k",
     "xgen-7b-8k": "Salesforce/xgen-7b-8k-inst",
