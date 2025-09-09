@@ -81,24 +81,24 @@ def main():
     args.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     seed_everything(42)
 
-    # model, tokenizer = load_model_and_tokenizer(args.model_name_or_path, 
-    #                                             args.precision, args.hf_cache_dir, flash_attn=args.flash_attn)
-    # if tokenizer.pad_token is None:
-    #     tokenizer.pad_token = tokenizer.eos_token
+    model, tokenizer = load_model_and_tokenizer(args.model_name_or_path, 
+                                                args.precision, args.hf_cache_dir, flash_attn=args.flash_attn)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
 
-    # model.eval()
-    # print("Model, tokenizer loaded.")
-    # model = model.to(args.device)
-    # print(f"Model moved to {args.device}")
+    model.eval()
+    print("Model, tokenizer loaded.")
+    model = model.to(args.device)
+    print(f"Model moved to {args.device}")
 
-    # if not args.flash_attn:
-    #     enable_optimal_brain_kv(model, model_name="llama" if "llama" in args.model_name_or_path.lower() else "qwen2")
-    # else:
-    #     enable_optimal_brain_kv_flashattn2(model, model_name="llama" if "llama" in args.model_name_or_path.lower() else "qwen2")
-    #     print("Enabled flash-attn2 for prefilling")
+    if not args.flash_attn:
+        enable_optimal_brain_kv(model, model_name="llama" if "llama" in args.model_name_or_path.lower() else "qwen2")
+    else:
+        enable_optimal_brain_kv_flashattn2(model, model_name="llama" if "llama" in args.model_name_or_path.lower() else "qwen2")
+        print("Enabled flash-attn2 for prefilling")
 
-    recent_ratio = round(0.05 * args.cache_ratio, 2) if args.cache_ratio is not None else None
-    special_ratio = round(0.95 * args.cache_ratio, 2) if args.cache_ratio is not None else None
+    recent_ratio = round(0.05 * args.cache_ratio, 4) if args.cache_ratio is not None else None
+    special_ratio = round(0.95 * args.cache_ratio, 4) if args.cache_ratio is not None else None
     past_key_values = load_kv_cache(args.cache_type, 
                                     num_recent_tokens=args.num_recent,
                                     num_special_tokens=args.num_special,
@@ -107,7 +107,7 @@ def main():
                                     decode_evict=(not args.prefill_evict_only),
                                     ptb_is_recent=False)
     print("Cache eviction algorithm loaded: \n", past_key_values)
-    1/0
+
 
     assert args.data_path.endswith('.jsonl'), "The input file should be a jsonl file."
     benchmark_name = args.data_path.split("/")[-2]

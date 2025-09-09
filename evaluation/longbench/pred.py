@@ -202,8 +202,8 @@ if __name__ == "__main__":
         enable_optimal_brain_kv_flashattn2(model, model_name="llama" if "llama" in model_name.lower() else "qwen2")
         print("Enabled flash-attn2 for prefilling")
     
-    recent_ratio = round(0.05 * args.cache_ratio, 2) if args.cache_ratio is not None else None
-    special_ratio = round(0.95 * args.cache_ratio, 2) if args.cache_ratio is not None else None
+    recent_ratio = round(0.05 * args.cache_ratio, 4) if args.cache_ratio is not None else None
+    special_ratio = round(0.95 * args.cache_ratio, 4) if args.cache_ratio is not None else None
     past_key_values = load_kv_cache(args.cache_type, 
                                     num_recent_tokens=args.num_recent,
                                     num_special_tokens=args.num_special,
@@ -251,7 +251,7 @@ if __name__ == "__main__":
         exp_name += "-prefill_evict_only" if args.prefill_evict_only else ""
 
         if args.cache_ratio is not None:
-            exp_name += f"-{special_ratio:.2f}+{recent_ratio:.2f}"
+            exp_name += f"-{special_ratio:.4f}+{recent_ratio:.4f}"
         else:
             exp_name += f"-{args.num_special}+{args.num_recent}"
 
