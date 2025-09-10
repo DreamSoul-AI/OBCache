@@ -90,7 +90,6 @@ def load_kv_cache(
                                         use_act=use_act,
                                         ptb_window=num_recent_tokens if use_ptb_window else None,
                                         ptb_window_ratio=recent_ratio if use_ptb_window else None,
-                                        ptb_is_recent=ptb_is_recent,
                                         pool_fn=pool_fn)
         past_key_values = OBCache(score_tracker=score_tracker,
                                   num_recent_tokens=num_recent_tokens,

@@ -227,11 +227,11 @@ class OBCache(Cache):
         self.score_tracker.reset()
     
     def __repr__(self):
-        return f"--- OBCache Config {self.method}---: \nnum_recent_tokens={self.num_recent_tokens}, num_heavy_tokens={self.num_heavy_tokens}, " \
+        return f"--- OBCache Config {self.method} ---: \nnum_recent_tokens={self.num_recent_tokens}, num_heavy_tokens={self.num_heavy_tokens}, " \
                f"\nrecent_ratio={getattr(self, 'recent_ratio', None)}, heavy_ratio={getattr(self, 'heavy_ratio', None)}, " \
                f"\nuse_v_score={self.score_tracker.use_v_score}, use_k_score={self.score_tracker.use_k_score}, use_cross={self.score_tracker.use_cross}, " \
                f"\np={self.score_tracker.p}, use_act={self.score_tracker.use_act}" \
-               f"\nptb_window={getattr(self.score_tracker, 'ptb_window', None)}, ptb_window_ratio={getattr(self.score_tracker, 'ptb_window_ratio', None)}, ptb_is_recent={self.score_tracker.ptb_is_recent}, " \
+               f"\nptb_window={getattr(self.score_tracker, 'ptb_window', None)}, ptb_window_ratio={getattr(self.score_tracker, 'ptb_window_ratio', None)}, " \
                f"\npool_fn={self.score_tracker.pool_fn}, decode_evict={self.decode_evict}" \
                f"\n----------------"
 

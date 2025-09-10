@@ -3,6 +3,7 @@ import argparse
 import time
 import torch
 from tqdm import tqdm
+import numpy as np
 
 import sys
 sys.path.append("../../EfficientKV")
@@ -75,7 +76,10 @@ def main():
     args = parse_args()
     seed_everything(42)
 
-    model, tokenizer = load_model_and_tokenizer(args.model_path, args.precision, args.hf_cache_dir, flash_attn=False)  
+    model, tokenizer = load_model_and_tokenizer(args.model_path, 
+                                                args.precision, 
+                                                args.hf_cache_dir, 
+                                                flash_attn=(args.cache_type == 'full'))  
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
@@ -84,21 +88,21 @@ def main():
     model = model.to(args.device)
     print(f"Model moved to {args.device}")
 
-    enable_optimal_brain_kv(model, model_name="llama" if "llama" in args.model_name.lower() else "qwen2")
-    # consider using long-context models if ppl test context exceeds pretrained context length
+    if args.cache_type != 'full':
+        enable_optimal_brain_kv(model, model_name="llama" if "llama" in args.model_name.lower() else "qwen2")
+        # consider using long-context models if ppl test context exceeds pretrained context length
 
     past_key_values = load_kv_cache(args.cache_type, 
                                     num_recent_tokens=args.recent_token_num,
                                     num_special_tokens=args.special_token_num,
-                                    decode_evict=True,
-                                    ptb_is_recent=False)
+                                    decode_evict=True)
     print("Cache eviction algorithm loaded: \n", past_key_values)
 
     data = load_data(args.data_name)
     trial_data = split_data(data, tokenizer, args.num_eval_token, args.num_trials)
 
     save_file_folder = os.path.join(args.save_dir, args.data_name, args.model_name,
-                                    f"{args.cache_type}_{args.special_token_num}+{args.recent_token_num}")
+                                    f"{args.cache_type}_{args.special_token_num}+{args.recent_token_num}" if args.cache_type != 'full' else 'full')
     os.makedirs(save_file_folder, exist_ok=True)
     
     start_time = time.time()
@@ -120,6 +124,39 @@ def evaluate_ppl(trial_data: dict[str, list[str]],
                  position_rolling=True):
     
     loss_fn = torch.nn.CrossEntropyLoss(reduction="none")
+
+    if past_key_values is None: # full kv
+        print("Evaluating with full kv budget...")
+        for trial_name, sentences in trial_data.items():
+            all_text = " ".join(sentences)
+            input_ids = tokenizer(all_text, return_tensors="pt").input_ids.to(model.device)
+            print("Total tokens in this trial:", input_ids.size(1))
+            prefill_chunk_size = 1024 
+            nlls, ppls = [], []
+            for start_idx in range(0, input_ids.size(1)-1, prefill_chunk_size):
+                print(f"Prefilling from token {start_idx} to {min(start_idx + prefill_chunk_size, input_ids.size(1)-1)}")
+                end_idx = min(start_idx + prefill_chunk_size, input_ids.size(1)-1)
+                position_ids = torch.arange(start_idx, end_idx, device=model.device).unsqueeze(0)
+                outputs = model(input_ids[:, start_idx:end_idx].to(model.device),
+                               position_ids=position_ids,
+                               past_key_values=past_key_values,)
+                past_key_values = outputs.past_key_values
+
+                logits = outputs.logits.view(-1, model.config.vocab_size)
+                label = input_ids[:, start_idx+1:end_idx+1].to(model.device).view(-1)
+                neg_log_likelihood = loss_fn(logits, label)
+                perplexity = torch.exp(neg_log_likelihood)
+                nlls.extend(neg_log_likelihood.tolist())
+                ppls.extend(perplexity.tolist())
+
+            with open(os.path.join(save_file_folder, f"{trial_name}.txt"), "w") as f:
+                for idx, nll in enumerate(nlls):
+                    desc = (f"[{trial_name}] eval_tokens: {idx+1} "
+                        f"nll: {nll:.4f}, ppl: {ppls[idx]:.4f}")
+                    f.write(desc + "\n")
+                f.write(f"[{trial_name}] Final perplexity evaluated on all {input_ids.size(1)-1} tokens: {np.exp(np.mean(nlls)):.4f}")
+        return
+
     max_cache_size = past_key_values.get_max_cache_shape()
     
     for trial_name, sentences in trial_data.items():
@@ -169,17 +206,18 @@ if __name__ == "__main__":
     main()
 
 """
-for method in h2o+ptb_window obc_value_p2 obc_key_p2 obc_value_key_p2 snapkv; do
+for method in h2o+ptb_window obc_value_p2; do
     python pred.py \
         --save_dir ../../../obc_exp_results/exp_ppl \
-        --model_name Llama-3-8B-Instruct-8k \
-        --model_path meta-llama/Llama-3.1-8B-Instruct \
+        --model_name Qwen-2.5-7B-Instruct \
+        --data_name pg19 \
+        --model_path Qwen/Qwen2.5-7B-Instruct \
         --hf_cache_dir ../../../llm_ckpts \
         --precision bf16 \
         --cache_type $method \
         --special_token_num 32 \
         --recent_token_num 992 \
-        --num_eval_token 30000 \
+        --num_eval_token 5000 \
         --num_trials 1
 done
 """   
