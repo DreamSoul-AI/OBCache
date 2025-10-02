@@ -1,8 +1,0 @@
-compression: sink
-dataset: winogrande
-eval_path: ./data/eval_results/winogrande_0_Qwen_Qwen2-0.5B-Instruct_sink_eval.json
-evict_method: null
-merge_tokens: null
-model: Qwen/Qwen2-0.5B-Instruct
-output_path: ./data/tasks/winogrande_0.jsonl
-result_path: ./data/inference_results/winogrande_0_Qwen_Qwen2-0.5B-Instruct_sink.jsonl

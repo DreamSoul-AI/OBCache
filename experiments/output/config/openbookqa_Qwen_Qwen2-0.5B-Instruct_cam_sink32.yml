@@ -1,8 +1,0 @@
-compression: cam
-dataset: openbookqa
-eval_path: ./data/eval_results/openbookqa_0_Qwen_Qwen2-0.5B-Instruct_cam_sink32_eval.json
-evict_method: sink
-merge_tokens: 32
-model: Qwen/Qwen2-0.5B-Instruct
-output_path: ./data/tasks/openbookqa_0.jsonl
-result_path: ./data/inference_results/openbookqa_0_Qwen_Qwen2-0.5B-Instruct_cam_sink32.jsonl
