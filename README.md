@@ -1,4 +1,4 @@
-# Optimal Brain KV Cache Pruning for Efficient Long-Context LLM Inference
+# OBCache: Optimal Brain KV Cache Pruning for Efficient Long-Context LLM Inference
 
 Official code repository for the KV-cache eviction method presented in the paper **OBCache: Optimal Brain KV Cache Pruning for Efficient Long-Context LLM Inference**.
 
