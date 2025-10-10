@@ -282,11 +282,10 @@ class OBCache(Cache):
         self.value_cache.clear()
         self._seen_tokens = 0
         self.score_tracker.reset()
-    
+
     def __repr__(self):
         return (
-            "------ OBCache Config (method="
-            f"{self.method}) ------\n"
+            f"------ OBCache Configuration (method={self.method}) ------\n"
             f"num_recent_tokens={self.num_recent_tokens}, "
             f"num_heavy_tokens={self.num_heavy_tokens}\n"
             f"recent_ratio={getattr(self, 'recent_ratio', None)}, "
@@ -300,7 +299,7 @@ class OBCache(Cache):
             f"ptb_is_recent={getattr(self.score_tracker, 'ptb_is_recent', None)}\n"
             f"pool_fn={self.score_tracker.pool_fn}, "
             f"decode_evict={self.decode_evict}\n"
-            f"----------------"
+            + "-"*len(f'------ OBCache Configuration (method={self.method}) -------')
         )
 
 
@@ -317,10 +316,9 @@ class OBCScoreTracker:
         ptb_is_recent (boolean): treat ptb_window as "recent-only" (TOVA-like)
         num_sink (int): force-keep this many prefix tokens (never evict)
 
-
     When use_v_score=True, p=1, use_vnorm=False:
         OBCache reduces to pure attention-based methods (H2O, TOVA, SnapKV),
-        where the score is the accumulated attention over time.
+        where the score is the accumulated attention over different query positions.
     """
 
     def __init__(
@@ -348,23 +346,23 @@ class OBCScoreTracker:
             self.ptb_window = int(ptb_window)
 
         if self.use_v_score:
-            self.all_a_normp: List[Tensor] = []  # [(bsz, heads, kv_len), ...]
+            self.Sattn_all: List[Tensor] = []  # [(bsz, heads, kv_len), ...]
             if self.use_vnorm:
-                self.all_v_normp: List[Tensor] = []  # [(bsz, heads, kv_len), ...]
+                self.Vnormp_all: List[Tensor] = []  # [(bsz, heads, kv_len), ...]
 
         if self.use_k_score:
-            self.all_k_scores: List[Tensor] = []  # [(bsz, heads, kv_len), ...]
+            self.Skey_all: List[Tensor] = []  # [(bsz, heads, kv_len), ...]
 
     @torch.no_grad()
     def retrieve_score(self, layer_idx: int) -> Tensor:
         score: Optional[Tensor] = None
         if self.use_v_score:
-            score = self.all_a_normp[layer_idx]
+            score = self.Sattn_all[layer_idx]
             if self.use_vnorm:
-                score = score * self.all_v_normp[layer_idx]
+                score = score * self.Vnormp_all[layer_idx]
 
         if self.use_k_score:
-            k_score = self.all_k_scores[layer_idx]
+            k_score = self.Skey_all[layer_idx]
             score = k_score if score is None else (score + k_score)
 
         if score is None:
@@ -396,7 +394,7 @@ class OBCScoreTracker:
         if A is not None:  # when prefill/decoding w. eager attn
             _, _, q_len, kv_len = A.shape
             if q_len == kv_len and hasattr(self, 'ptb_window'):
-                A = A[..., -self.ptb_window:, :]
+                A = A[..., -self.ptb_window :, :]
                 qK = qK[..., -self.ptb_window :, :] if qK is not None else None
                 O = O[..., -self.ptb_window :, :] if O is not None else None
 
@@ -416,7 +414,6 @@ class OBCScoreTracker:
             A = torch.nn.functional.softmax(A, dim=-1, dtype=torch.float32).to(Q.dtype)
             q_len = A.size(-1) # A: [bsz, num_heads, q_len (or ptb_window), kv_len=q_len]
 
-
         if self.use_v_score:
             self.v_update(A, V, q_len, layer_idx=layer_idx)
 
@@ -424,29 +421,29 @@ class OBCScoreTracker:
             self.k_update(A, V, qK, O, q_len, layer_idx=layer_idx)
 
     @torch.no_grad()
-    def v_update(self, A: Tensor, V: Tensor, q_len: int, layer_idx: int) -> None:
-        
-        # >>>> Attention-based eviction scores >>>>
-        num_kv_groups = A.size(1) // V.size(1)
-        if num_kv_groups > 1:
-            A = A.view(A.size(0), V.size(1), num_kv_groups, A.size(2), A.size(3))
+    def v_update(
+        self, 
+        A: Tensor, 
+        V: Tensor, 
+        q_len: int, 
+        layer_idx: int
+    ) -> None:
 
-        A_normp = A.pow(self.p).sum(-2)  # sum over q_len
-        if num_kv_groups > 1:
-            A_normp = A_normp.sum(-2)  # sum over groups
+        # compute attention-based eviction scores
+        A_normp = A.pow(self.p).sum(-2)
 
-        if len(self.all_a_normp) <= layer_idx:
-            self.all_a_normp.append(A_normp)
+        if len(self.Sattn_all) <= layer_idx:
+            self.Sattn_all.append(A_normp)
         else:
             if self.ptb_is_recent and getattr(self, "ptb_window", None) == 1:
                 # no accumulation, only keep the latest scores
-                self.all_a_normp[layer_idx] = A_normp
+                self.Sattn_all[layer_idx] = A_normp
             else:
                 # accumulation: [bsz, num_heads, prev_kv_len] -> [bsz, num_heads, prev_kv_len+q_len]
-                prev = self.all_a_normp[layer_idx]
+                prev = self.Sattn_all[layer_idx]
                 A_normp[..., :-q_len] += prev
-                self.all_a_normp[layer_idx] = A_normp
-        # <<<< Attention-based eviction scores <<<<
+                self.Sattn_all[layer_idx] = A_normp
+        ### Existing cache eviction scores end here ###
 
         if self.use_vnorm:
             if self.p == 1:
@@ -454,11 +451,11 @@ class OBCScoreTracker:
             else:
                 V_normp = V[..., -q_len:, :].pow(self.p).sum(dim=-1)
 
-            if len(self.all_v_normp) <= layer_idx:
-                self.all_v_normp.append(V_normp)
+            if len(self.Vnormp_all) <= layer_idx:
+                self.Vnormp_all.append(V_normp)
             else:
-                V_normp = torch.cat([self.all_v_normp[layer_idx], V_normp], dim=2)
-                self.all_v_normp[layer_idx] = V_normp
+                V_normp = torch.cat([self.Vnormp_all[layer_idx], V_normp], dim=2)
+                self.Vnormp_all[layer_idx] = V_normp
 
     @torch.no_grad()
     def k_update(
@@ -470,52 +467,39 @@ class OBCScoreTracker:
         q_len: int,
         layer_idx: int,
     ) -> None:
-
-        num_kv_groups = A.size(1) // V.size(1)
-        if num_kv_groups > 1:
-            A = A.view(A.size(0), V.size(1), num_kv_groups, A.size(2), A.size(3))
-            qK = qK.view(qK.size(0), V.size(1), num_kv_groups, qK.size(2), qK.size(3))
-            O = O.view(O.size(0), V.size(1), num_kv_groups, O.size(2), O.size(3))
-            V = V.unsqueeze(2)
-
-        azp = (A * qK).pow(2)  # [bsz, num_heads, q_len, kv_len]
-
-        V_sq = (V * V).sum(dim=-1)  # [bsz, num_heads, kv_len]
-        O_sq = (O * O).sum(dim=-1)  # [bsz, num_heads, q_len]
         
-        if num_kv_groups > 1:
-            dot = torch.einsum('bhgqd,bhgpd->bhgqp', O, V)
+        # compute key-pruning score
+        if self.use_v_score and self.use_vnorm:
+            V_normp = self.Vnormp_all[layer_idx]
         else:
-            dot = torch.einsum('bhqd,bhpd->bhqp', O, V)
+            V_normp = V.pow(2).sum(dim=-1)  # [bsz, num_heads, kv_len]
+        O_normp = O.pow(2).sum(dim=-1)      # [bsz, num_heads, q_len]
 
-        vop = V_sq[..., None, :] + O_sq[..., None] - 2.0 * dot 
-        az_vo = azp * vop
-        key_score = az_vo.sum(dim=-2)  # sum over q_len
-        if num_kv_groups > 1:
-            key_score = key_score.sum(dim=-2)  # sum over groups
+        VO = torch.einsum('bhqd,bhpd->bhqp', O, V)
+        VmO_normp = V_normp[..., None, :] + O_normp[..., None] - 2.0 * VO
+        S_key = (A * qK).pow(2) * VmO_normp
+        S_key = S_key.sum(dim=-2)           # sum over q_len
 
         if self.use_v_score and self.use_cross:
-            # corresponds to S_p^{joint} in the paper
-            a2z = A.pow(2) * qK                         
-            vvo = V_sq[..., None, :] - dot
-            a2z_vvo = 2.0 * a2z * vvo
-            kv_cross = a2z_vvo.sum(dim=-2)  # sum over q_len
-            if num_kv_groups > 1:
-                kv_cross = kv_cross.sum(dim=-2)  # sum over groups
+            # compute joint-pruning score
+            VVmO = V_normp[..., None, :] - VO
+            S_cross = 2.0 * A.pow(2) * qK * VVmO
+            S_cross = S_cross.sum(dim=-2)   # sum over q_len
         else:
-            kv_cross = 0
+            S_cross = 0
 
-        key_score = key_score + kv_cross
+        S_key = S_key + S_cross
 
-        if len(self.all_k_scores) <= layer_idx:
-            self.all_k_scores.append(key_score)
+        # accumulate S_key (or S_key+S_cross) over time
+        if len(self.Skey_all) <= layer_idx:
+            self.Skey_all.append(S_key)
         else:
             if self.ptb_is_recent and getattr(self, "ptb_window", None) == 1:
-                self.all_k_scores[layer_idx] = key_score
+                self.Skey_all[layer_idx] = S_key
             else:
-                prev_key_score = self.all_k_scores[layer_idx]
-                key_score[..., :-q_len] += prev_key_score
-                self.all_k_scores[layer_idx] = key_score
+                prev_S_key = self.Skey_all[layer_idx]
+                S_key[..., :-q_len] += prev_S_key
+                self.Skey_all[layer_idx] = S_key
 
     @torch.no_grad()
     def evict(
@@ -552,30 +536,30 @@ class OBCScoreTracker:
 
         # update scores by removing evicted columns
         if self.use_v_score:
-            if not (self.ptb_is_recent and self.ptb_window == 1):
-                self.all_a_normp[layer_idx] = take_gather(
-                    self.all_a_normp[layer_idx], keep_topk_idx, recent_cutoff, gather_dim=-1
+            if not (self.ptb_is_recent and getattr(self, "ptb_window", None) == 1):
+                self.Sattn_all[layer_idx] = take_gather(
+                    self.Sattn_all[layer_idx], keep_topk_idx, recent_cutoff, gather_dim=-1
                 )
             if self.use_vnorm:
-                self.all_v_normp[layer_idx] = take_gather(
-                    self.all_v_normp[layer_idx], keep_topk_idx, recent_cutoff, gather_dim=-1
+                self.Vnormp_all[layer_idx] = take_gather(
+                    self.Vnormp_all[layer_idx], keep_topk_idx, recent_cutoff, gather_dim=-1
                 )
 
         if self.use_k_score:
             if not (self.ptb_is_recent and getattr(self, "ptb_window", None) == 1):
-                self.all_k_scores[layer_idx] = take_gather(
-                    self.all_k_scores[layer_idx], keep_topk_idx, recent_cutoff, gather_dim=-1
+                self.Skey_all[layer_idx] = take_gather(
+                    self.Skey_all[layer_idx], keep_topk_idx, recent_cutoff, gather_dim=-1
                 )
 
         return keep_topk_idx
 
     def reset(self) -> None:
         if self.use_v_score:
-            self.all_a_normp.clear()
+            self.Sattn_all.clear()
             if self.use_vnorm:
-                self.all_v_normp.clear()
+                self.Vnormp_all.clear()
         if self.use_k_score:
-            self.all_k_scores.clear()
+            self.Skey_all.clear()
 
 
 pooling_fn = {

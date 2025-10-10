@@ -9,8 +9,6 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from cache_utils import *
 
 
-
-
 _DTYPE_MAP = {
     "fp16": torch.float16,
     "bf16": torch.bfloat16,
@@ -72,12 +70,12 @@ def load_kv_cache(
 
     Args:
         method: one of
-            'full' (no eviction), 'sink' (streamingllm),
-            H2O/TOVA/SnapKV presets: 'h2o', 'h2o+ptb_window', 'snapkv', 'tova',
+            'full' (no cache eviction), 'sink' (streamingllm),
+            H2O/TOVA/SnapKV presets: 'h2o', 'snapkv', 'tova',
             OBC variants (examples):
-              'obc_value_p2' (+maxpool|+avgpool|+tova),
-              'obc_key_p2'   (+...),
-              'obc_value_key_p2' (+..., optional '+tova').
+              'obcV'  corresponds to OBCache-Value in paper
+              'obcK'  corresponds to OBCache-Key in paper
+              'obcVK' corresponds to OBCache-Joint in paper
 
         num_recent / num_heavy: absolute token counts to keep.
         recent_ratio / heavy_ratio: ratios of the first update prompt length used to
@@ -92,7 +90,8 @@ def load_kv_cache(
         - None for 'full' (no custom cache)
         - An instance of `SinkCache` or `OBCache` for other methods.
     """
-    method = method.lower().strip()
+
+    method = method.strip()
 
     if method == 'full':
         return None
@@ -103,17 +102,17 @@ def load_kv_cache(
             num_heavy=num_heavy
         )
 
-    obc_like_methods = {
-        "h2o", 
-        "h2o+ptb_window", "obc_value_p1", "obc_value_p2", "obc_key_p2", "obc_value_key_p2",
-        "tova", "obc_value_p1+tova", "obc_value_p2+tova", "obc_key_p2+tova", "obc_value_key_p2+tova",
-        "snapkv", "obc_value_p1+maxpool", "obc_value_p2+maxpool", "obc_key_p2+maxpool", "obc_value_key_p2+maxpool",
-        "snapkv_avgpool", "obc_value_p1+avgpool", "obc_value_p2+avgpool", "obc_key_p2+avgpool", "obc_value_key_p2+avgpool",
-        "obc_value_key_p2_wo_cross", "obc_value_key_p2_wo_cross+tova", "obc_value_key_p2_wo_cross+maxpool", "obc_value_key_p2_wo_cross+avgpool"
+    obcache_like_methods = {
+        "h2o", "obcV", "obcK", "obcVK", "obcV_p1",  # H2O and its Obcache-enhanced variants
+        "tova", "obcV+tova", "obcK+tova", "obcVK+tova", "obcV_p1+tova",  # TOVA and its Obcache-enhanced variants
+        "snapkv", "obcV+maxpool", "obcK+maxpool", "obcVK+maxpool", "obcV_p1+maxpool",  # SnapKV and its Obcache-enhanced variants
+        "snapkv_avgpool", "obcV+avgpool", "obcK+avgpool", "obcVK+avgpool", "obcV_p1+avgpool",  # SnapKV (avgpool) and its Obcache-enhanced variants
+        "h2o_fullhist", "obcV_fullhist", "obcK_fullhist", "obcVK_fullhist", "obcV_p1_fullhist",  # H2O (fullhist) and its Obcache-enhanced variants
+        "obcVK_no_cross", "obcVK_no_cross+tova", "obcVK_no_cross+maxpool", "obcVK_no_cross+avgpool", "obcVK_no_cross_fullhist"  # OBCache variants without cross-term
     }
-    if method not in obc_like_methods:
+    if method not in obcache_like_methods:
         raise ValueError(f"Unknown cache eviction method: {method}")
-    
+
     use_v_score = True
     use_k_score = True
     use_cross = True
@@ -126,11 +125,11 @@ def load_kv_cache(
     if method.startswith("h2o"):
         use_v_score, use_k_score, use_cross = True, False, False
         p, use_vnorm, pool_fn = 1, False, None
-        ptb_window = num_recent if "ptb_window" in method else None
+        ptb_window = num_recent if "fullhist" not in method else None
 
     elif method.startswith("snapkv"):
         use_v_score, use_k_score, use_cross = True, False, False
-        ptb_window, ptb_is_recent = num_recent, False
+        ptb_window = num_recent
         p, use_vnorm = 1, False
         pool_fn = "avgpool" if "avgpool" in method else "maxpool"
 
@@ -139,15 +138,15 @@ def load_kv_cache(
         p, use_vnorm, pool_fn = 1, False, None
         ptb_window, ptb_is_recent = 1, True
 
-    elif method.startswith("obc_value"):
+    elif method.startswith("obcV"):
         use_v_score, use_vnorm = True, True
-        ptb_window, ptb_is_recent = num_recent, False
+        ptb_window = num_recent if "fullhist" not in method else None
         pool_fn = "maxpool" if "maxpool" in method else ("avgpool" if "avgpool" in method else None)
         p = 1 if "p1" in method else 2
 
-        if method.startswith("obc_value_key"):
+        if method.startswith("obcVK"):
             use_k_score = True
-            use_cross = ("wo_cross" not in method)
+            use_cross = ("no_cross" not in method)
         else:
             use_k_score = False
             use_cross = False
@@ -155,9 +154,9 @@ def load_kv_cache(
         if "+tova" in method:
             ptb_window, ptb_is_recent = 1, True
 
-    elif method.startswith("obc_key"):
+    elif method.startswith("obcK"):
         use_v_score, use_k_score, use_cross = False, True, False
-        ptb_window, ptb_is_recent = num_recent, False
+        ptb_window = num_recent if "fullhist" not in method else None
         pool_fn = "maxpool" if "maxpool" in method else ("avgpool" if "avgpool" in method else None)
         p, use_vnorm = 2, True
         if "+tova" in method:
