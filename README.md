@@ -1,6 +1,6 @@
 # OBCache: Optimal Brain KV Cache Pruning for Efficient Long-Context LLM Inference
 
-Official code implementation of the KV-cache eviction method, introduced in the paper [OBCache: Optimal Brain KV Cache Pruning for Efficient Long-Context LLM Inference](https://arxiv.org/abs/2510.07651). Our implementation of `OBCache` builds upon the [🤗 Transformers cache utilities](https://huggingface.co/docs/transformers/en/kv_cache#generate-with-cache) and generalizes several attention-based eviction methods such as [H2O](https://arxiv.org/abs/2306.14048), [TOVA](https://arxiv.org/abs/2401.06104) and [SnapKV](https://arxiv.org/abs/2404.14469).
+Official implementation of the KV cache eviction method, introduced in the paper [OBCache: Optimal Brain KV Cache Pruning for Efficient Long-Context LLM Inference](https://arxiv.org/abs/2510.07651). Our implementation of `OBCache` builds upon the [🤗 Transformers cache utilities](https://huggingface.co/docs/transformers/en/kv_cache#generate-with-cache) and generalizes several eviction algorithms such as [H2O](https://arxiv.org/abs/2306.14048), [TOVA](https://arxiv.org/abs/2401.06104) and [SnapKV](https://arxiv.org/abs/2404.14469).
 
 <img src="asset/OBCache.png">
 
