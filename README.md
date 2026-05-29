@@ -1,55 +1,84 @@
 # OBCache: Optimal Brain KV Cache Pruning for Efficient Long-Context LLM Inference
 
-Official implementation of the KV cache eviction method, introduced in the paper [OBCache: Optimal Brain KV Cache Pruning for Efficient Long-Context LLM Inference](https://arxiv.org/abs/2510.07651). Our implementation of `OBCache` builds upon the [🤗 Transformers cache utilities](https://huggingface.co/docs/transformers/en/kv_cache#generate-with-cache) and generalizes several eviction algorithms such as [H2O](https://arxiv.org/abs/2306.14048), [TOVA](https://arxiv.org/abs/2401.06104) and [SnapKV](https://arxiv.org/abs/2404.14469).
+This repository contains the official code for the ICML 2026 paper **OBCache: Optimal Brain KV Cache Pruning for Efficient Long-Context LLM Inference**. The implementation is built on [NVIDIA KVPress](https://github.com/NVIDIA/kvpress) and provides OBCache-enhanced variants of common KV cache eviction baselines. Our main contributions are:
+
+- We propose **a formal OBD-based theoretical framework** for estimating token saliency in KV cache eviction, yielding **output-aware, easy-to-implement** scores that go beyond standard attention-only heuristics.
+- OBCache is **plug-and-play**: it can be integrated into score-based eviction methods. In this repository, we instantiate it for prior attention-only baselines [`H2O`](https://arxiv.org/abs/2306.14048), [`TOVA`](https://arxiv.org/abs/2401.06104), [`SnapKV`](https://arxiv.org/abs/2404.14469), and [`AdaKV`](https://arxiv.org/abs/2407.11550).
+- On both Llama-3.1-8B and Qwen-2.5-7B models, OBCache scores **consistently improve** the long-context eviction performance of prior baselines on RULER and LongBench.
 
 <img src="asset/OBCache.png">
 
 ## Environment Setup
+
 ```bash
 conda create -n obcache python=3.12
 conda activate obcache
 
-pip install transformers==4.47.0
-pip install flash-attn==2.7.3 --no-build-isolation
+pip install -r kvpress/requirements.txt
 ```
 
 ## Inference with Cache Eviction
-Below is a minimal python example showing how to inference with `OBCache` under the transformers library.
+
+The easiest way to use OBCache is through the KVPress text-generation pipeline. Importing `kvpress` registers the `kv-press-text-generation` pipeline with Hugging Face Transformers.
+
 ```python
-from utils import load_kv_cache, load_model_and_tokenizer
-from monkey_patch.utils import enable_optimal_brain_kv
+from transformers import pipeline
+from kvpress import AdaKVPress, OBCacheSnapKVPress
 
-model_name = "meta-llama/Llama-3.1-8B-Instruct"
-model, tokenizer = load_model_and_tokenizer(model_name)
-enable_optimal_brain_kv(model)
-past_key_values = load_kv_cache(method="obcV", num_recent=16, num_heavy=48)
+model = "meta-llama/Llama-3.1-8B-Instruct"
 
-prompt = "YOUR PROMPT"
-model_inputs = tokenizer([prompt], return_tensors="pt")
-generated_ids = model.generate(**model_inputs, max_new_tokens=512, past_key_values=past_key_values)
-generated_ids = [output_ids[len(input_ids):] for input_ids, output_ids in zip(model_inputs.input_ids, generated_ids)]
-response = tokenizer.batch_decode(generated_ids, skip_special_tokens=True)[0]
-print("generated response:\n", response)
+pipe = pipeline(
+    "kv-press-text-generation",
+    model=model,
+    device_map="auto",
+    dtype="auto",
+    model_kwargs={"attn_implementation": "flash_attention_2"},
+)
+
+context = "A long context you want to compress once.\n"
+question = "A context-specific query."
+
+press = AdaKVPress(
+    OBCacheSnapKVPress(
+        compression_ratio=0.8,
+        pruning_score="obcache-k",
+    )
+)
+answer = pipe(context, question=question, press=press)["answer"]
+print(answer)
 ```
-For a more detailed demonstration, see `example_generate.py`.
 
 ## Evaluation
 
-#### Needle-In-A-Haystack Passkey Retrieval
-Evaluate baselines and `OBCache` on long-context passkey retrieval with:
-```bash
-bash scripts/eval_niah.sh
-```
-To evaluate on customized passkey-retrieval dataset, place your JSON files under `evaluation/needle/data` in a structure similar to the provided examples.
+The evaluation entry point is [evaluation/evaluate.py](evaluation/evaluate.py), which is adapted from [KVPress's evaluation script](https://github.com/NVIDIA/kvpress/blob/main/evaluation/evaluate.py). To reproduce the RULER experiments in the paper, run:
 
-#### LongBench
-Evaluate baselines and `OBCache` on LongBench tasks:
 ```bash
-bash scripts/eval_longbench.sh
+bash scripts/run_ruler.sh Llama-3.1-8B-Instruct query-aware 0.8 4k
+bash scripts/run_ruler.sh Qwen-2.5-7B-Instruct query-agnostic 0.7 32k
 ```
+
+To run LongBench tasks:
+
+```bash
+bash scripts/run_longbench.sh Llama-3.1-8B-Instruct query-aware 0.8 tasks=qa,code,summ,fewshot
+bash scripts/run_longbench.sh Qwen-2.5-7B-Instruct query-agnostic 0.7 tasks=qa,code,summ,synthetic
+```
+
+Both scripts run the baselines `h2o`, `tova`, `snapkv`, and `adakv_snapkv`, along with their `OBCache-K` counterparts.
+
+## Results
+
+<img src="asset/results.png">
+
+We provide extensive evaluations showing that OBCache scores are effective when integrated into existing eviction baselines. Across all benchmarks (RULER and LongBench), model families (Llama-3.1 and Qwen-2.5), compression settings (query-aware and query-agnostic), and compression ratios (0.6, 0.7, 0.8, 0.9), OBCache consistently improves long-context performance.
+
+## Acknowledgements
+
+This codebase is built primarily on top of [NVIDIA KVPress](https://github.com/NVIDIA/kvpress). We thank the KVPress authors for releasing a clean and extensible library for KV cache compression research, which makes these experiments much easier to develop and reproduce.
 
 ## Reference
-If you find our work useful or relevant to your research, please kindly cite our paper:
+
+If you find our work useful or relevant to your research, please cite our paper:
 
 ```bibtex
 @article{gu2025obcache,
